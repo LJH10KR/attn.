@@ -26,8 +26,17 @@ type HistoryDay = {
     reason: string | null;
   }[];
   cancellations: { classId: string; className: string }[];
+  /** 3-C 개별 수업 — 메모·회차는 내려오지 않는다 */
+  lessons?: { startTime: string; durationMinutes: number; status: "present" | "late"; lateMinutes: number | null }[];
   corrected: boolean;
 };
+
+function lessonRange(startTime: string, durationMinutes: number): string {
+  const [h, m] = startTime.split(":").map(Number);
+  const end = h! * 60 + m! + durationMinutes;
+  const e = Math.min(end, 24 * 60);
+  return `${startTime}~${String(Math.floor(e / 60)).padStart(2, "0")}:${String(e % 60).padStart(2, "0")}`;
+}
 
 const CLASS_TONE = {
   present: "bg-emerald-500/15 text-emerald-900",
@@ -156,8 +165,18 @@ export function ParentAttendanceHistorySheet({
                       ) : null}
                       {d.corrected ? <span className="text-[10px] text-sky-800">정정됨</span> : null}
                     </div>
-                    {d.classes.length > 0 || d.cancellations.length > 0 ? (
+                    {d.classes.length > 0 || d.cancellations.length > 0 || (d.lessons?.length ?? 0) > 0 ? (
                       <ul className="mt-1.5 space-y-1 border-t border-neutral-200/60 pt-1.5">
+                        {(d.lessons ?? []).map((l, i) => (
+                          <li key={`lesson-${i}-${l.startTime}`} className="flex items-center gap-1.5 text-[11px]">
+                            <span className="min-w-0 truncate text-neutral-700 dark:text-neutral-300">
+                              수업 {lessonRange(l.startTime, l.durationMinutes)}
+                            </span>
+                            <span className={`ml-auto shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${CLASS_TONE[l.status]}`}>
+                              {l.status === "late" ? `지각${l.lateMinutes ? ` ${l.lateMinutes}분` : ""}` : "출석"}
+                            </span>
+                          </li>
+                        ))}
                         {d.classes.map((c) => (
                           <li key={c.classId} className="flex items-center gap-1.5 text-[11px]">
                             <span className="min-w-0 truncate text-neutral-700 dark:text-neutral-300">{c.className}</span>

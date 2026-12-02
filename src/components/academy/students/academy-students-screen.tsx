@@ -14,6 +14,7 @@ import {
 } from "@/components/academy/student-detail/student-detail-sheet";
 import { StudentFormSheet } from "@/components/academy/student-detail/student-form-sheet";
 import { useStudentDetailParam } from "@/components/academy/student-detail/use-student-detail-param";
+import { ArrivalAbsentDialog } from "@/components/academy/attendance/arrival-absent-dialog";
 import { DefaultTuitionTypeModal } from "@/components/academy/students/default-tuition-type-modal";
 import { StudentBulkSheet } from "@/components/academy/students/student-bulk-sheet";
 import {
@@ -40,7 +41,8 @@ import { useAcademyOptionList } from "@/lib/academy/use-academy-option-list";
 import { arrivalSummary } from "@/lib/academy/attendance-labels";
 import { useAttendanceActions } from "@/lib/academy/use-attendance-actions";
 import { useSeoulToday } from "@/lib/academy/use-class-today-attendance";
-import { useDayArrivals, useDayClassRecords } from "@/lib/academy/use-day-attendance";
+import { slotsOnWeekday, type AbsenceReason } from "@/lib/academy/attendance-rules";
+import { useDayArrivals, useDayCancellations, useDayClassRecords } from "@/lib/academy/use-day-attendance";
 import { useStudentAccess } from "@/lib/academy/use-student-access";
 import { academyStudentsPath, type AcademyOptionItem } from "@/lib/firebase/attn-schema";
 import { getFirebaseDb } from "@/lib/firebase/client-app";
@@ -166,6 +168,9 @@ export function AcademyStudentsScreen() {
   const canSeeToday = permissions.can(["lessons.attendance", "billing.invoices"]);
   const todayArrivals = useDayArrivals(academyId, today.date, canSeeToday);
   const todayRecords = useDayClassRecords(academyId, today.date, canSeeToday);
+  const todayCancellations = useDayCancellations(academyId, today.date, canSeeToday);
+  /** 3-C 미등원 창 — 그날 수업 있는 반 수(출결 권한이 없어 모르면 null) */
+  const [absentTarget, setAbsentTarget] = useState<{ id: string; name: string; classCount: number | null } | null>(null);
   const [cancelTarget, setCancelTarget] = useState<AttendanceCancelTarget | null>(null);
   const [cardResults, setCardResults] = useState<Record<string, { text: string; ok: boolean }>>({});
   const resultTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
@@ -191,6 +196,27 @@ export function AcademyStudentsScreen() {
     return () => timers.forEach((t) => clearTimeout(t));
   }, []);
   const attendance = useAttendanceActions(academyId, onArrivalDone);
+
+  const openAbsent = (s: StudentVM) => {
+    const known = canSeeToday && todayRecords.loaded && todayCancellations.loaded;
+    const classCount = known
+      ? classes.filter(
+          (c) =>
+            s.classIds.includes(c.id) &&
+            c.status !== "ended" &&
+            slotsOnWeekday(c.schedule, today.weekday).length > 0 &&
+            !todayCancellations.data.has(c.id) &&
+            !todayRecords.data.some((r) => r.studentId === s.id && r.classId === c.id),
+        ).length
+      : null;
+    setAbsentTarget({ id: s.id, name: s.name, classCount });
+  };
+  const submitAbsent = async (v: { reason: AbsenceReason; classAbsences: boolean }): Promise<string | null> => {
+    if (!absentTarget) return null;
+    const m = await attendance.markArrival(absentTarget.id, "absent", "student_list", today.date, absentTarget.name, v);
+    if (m === null) setAbsentTarget(null);
+    return m;
+  };
 
   const exportCsv = async () => {
     setMenuOpen(false);
@@ -467,11 +493,12 @@ export function AcademyStudentsScreen() {
                               billed: cur.billed,
                               knownClassRecords: todayRecords.data
                                 .filter((r) => r.studentId === s.id)
-                                .map((r) => ({ className: r.className, status: r.status })),
+                                .map((r) => ({ className: r.className, status: r.status, withArrival: r.withArrival })),
                             });
                             return;
                           }
-                          void attendance.markArrival(s.id, status, "student_list", today.date);
+                          if (status === "absent") openAbsent(s);
+                          else void attendance.markArrival(s.id, status, "student_list", today.date);
                         }}
                         className={`shrink-0 rounded-[8px] border px-2.5 py-1.5 text-[11px] font-medium disabled:cursor-not-allowed ${
                           !active && !selected
@@ -516,6 +543,17 @@ export function AcademyStudentsScreen() {
               : Promise.resolve(null)
           }
           onCloseAction={() => setCancelTarget(null)}
+        />
+      ) : null}
+      {absentTarget ? (
+        <ArrivalAbsentDialog
+          key={absentTarget.id}
+          studentName={absentTarget.name}
+          date={today.date}
+          past={false}
+          classCount={absentTarget.classCount}
+          onSubmitAction={submitAbsent}
+          onCloseAction={() => setAbsentTarget(null)}
         />
       ) : null}
       {detail.studentId ? (

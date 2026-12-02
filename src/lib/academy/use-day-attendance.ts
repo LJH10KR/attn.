@@ -11,11 +11,12 @@ import {
 } from "firebase/firestore";
 import { useEffect, useState } from "react";
 import { classStatusOf } from "@/lib/academy/attendance-rules";
-import type { DayArrival, DayCancellation, DayClassRecord, RosterSlot } from "@/lib/academy/day-roster";
+import type { DayArrival, DayCancellation, DayClassRecord, DayLesson, RosterSlot } from "@/lib/academy/day-roster";
 import { compareStudentsByName, docToStudent, type StudentVM } from "@/lib/academy/student-row";
 import {
   academyClassAttendancePath,
   academyClassCancellationsPath,
+  academyLessonRecordsPath,
   academyStudentsPath,
   COLLECTIONS,
 } from "@/lib/firebase/attn-schema";
@@ -79,6 +80,25 @@ function toDayClassRecord(d: DocumentData): DayClassRecord | null {
     comment: str(d.comment),
     corrected: d.correctedAt != null,
     hasSessionDeduction: d.sessionDeduction != null,
+    withArrival: status === "absent" && d.withArrival === true,
+  };
+}
+
+/** 3-C 개별 수업 한 건 — 문서 id가 필요해 `id`를 함께 넘긴다 */
+export function toDayLesson(id: string, d: DocumentData): DayLesson | null {
+  if (typeof d.studentId !== "string" || typeof d.startTime !== "string" || typeof d.durationMinutes !== "number") return null;
+  const status = d.status === "late" ? "late" : "present";
+  return {
+    id,
+    studentId: d.studentId,
+    startTime: d.startTime,
+    durationMinutes: d.durationMinutes,
+    status,
+    lateMinutes: status === "late" && typeof d.lateMinutes === "number" ? d.lateMinutes : null,
+    memo: str(d.memo),
+    billing: d.billing === "extra" ? "extra" : "session",
+    hasSessionDeduction: d.sessionDeduction != null,
+    corrected: d.correctedAt != null,
   };
 }
 
@@ -140,6 +160,32 @@ export function useDayClassRecords(academyId: string, date: string, enabled: boo
   );
 }
 
+/** 3-C 그날 학원 전체 개별 수업(`date ==` 단일 필드 자동 색인, 출결·청구서 권한) */
+export function useDayLessons(academyId: string, date: string, enabled: boolean, retryToken = 0) {
+  const [state, setState] = useState<Live<DayLesson[]> & { key: string | null }>({
+    key: null, data: [], loaded: false, error: null,
+  });
+  const key = enabled ? `${academyId}|${date}` : null;
+  useEffect(() => {
+    if (!key) return;
+    return onSnapshot(
+      query(collection(getFirebaseDb(), academyLessonRecordsPath(academyId)), where("date", "==", date)),
+      (snap) =>
+        setState({
+          key,
+          data: snap.docs.flatMap((d) => toDayLesson(d.id, d.data()) ?? []),
+          loaded: true,
+          error: null,
+        }),
+      () => setState({ key, data: [], loaded: true, error: LOAD_ERROR }),
+    );
+    // key가 조회 조건을 모두 담는다
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, retryToken]);
+  if (!key || state.key !== key) return { data: EMPTY_LIST as DayLesson[], loaded: false, error: null };
+  return { data: state.data, loaded: state.loaded, error: state.error };
+}
+
 const EMPTY_CANCELLATIONS: ReadonlyMap<string, DayCancellation> = new Map();
 
 /** 3-B 그날 휴강(반 id → 휴강) — 출결·청구서 권한(규칙) */
@@ -172,7 +218,7 @@ export type AttendanceCorrectionRow = {
   studentName: string;
   classId: string | null;
   className: string | null;
-  layer: "arrival" | "class" | "departure" | "class_cancel";
+  layer: "arrival" | "class" | "departure" | "class_cancel" | "lesson";
   action: "create" | "update" | "delete" | "detail";
   before: Record<string, unknown> | null;
   after: Record<string, unknown> | null;
@@ -197,7 +243,7 @@ export function useDayCorrections(academyId: string, date: string, enabled: bool
           studentName: str(d.studentName) ?? (d.layer === "class_cancel" ? "" : "학생"),
           classId: str(d.classId),
           className: str(d.className),
-          layer: (["class", "departure", "class_cancel"].includes(d.layer) ? d.layer : "arrival") as AttendanceCorrectionRow["layer"],
+          layer: (["class", "departure", "class_cancel", "lesson"].includes(d.layer) ? d.layer : "arrival") as AttendanceCorrectionRow["layer"],
           action: (["create", "update", "delete", "detail"].includes(d.action) ? d.action : "update") as AttendanceCorrectionRow["action"],
           before: d.before && typeof d.before === "object" ? (d.before as Record<string, unknown>) : null,
           after: d.after && typeof d.after === "object" ? (d.after as Record<string, unknown>) : null,

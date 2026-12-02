@@ -197,11 +197,12 @@ await assert.rejects(call("recordClassAttendance", { ...klass("nope", "s1"), sta
 await assert.rejects(call("recordStudentArrival", { ...arrival("s3"), status: "present" }), /재원/);
 await assert.rejects(call("recordClassAttendance", { ...klass("cA", "s3"), status: "present" }), /재원/);
 
-// --- 등원 → 미등원은 그날 반 출결 0건일 때만, 기간 결석·기록 삭제도 거부(★7) ---
-await assert.rejects(call("recordStudentArrival", { ...arrival("s1"), status: "absent" }), /수업 출결이 1건 있어/);
+// --- 등원 → 미등원은 그날 반 출석·지각 0건일 때만(3-C ★22 — 결석만 있으면 허용), 기간 결석도 같음, 기록 삭제는 반 출결이 있으면 거부(★7) ---
+await call("recordClassAttendance", { ...klass("cA", "s1"), status: "present" });
+await assert.rejects(call("recordStudentArrival", { ...arrival("s1"), status: "absent" }), /수업 출석·지각 기록이 1건 있어/);
 await assert.rejects(
   call("recordStudentAbsences", { ...arrival("s1"), dates: [TODAY, TOMORROW], reason: "illness" }),
-  /수업 출결 기록이 있어 결석으로/,
+  /수업 출석·지각 기록이 있어 결석으로/,
 );
 await assert.rejects(call("deleteStudentAttendanceRecord", { ...arrival("s1"), date: TODAY }), /수업 출결 기록이 있어/);
 assert.equal((await arrivalDoc("s1", TOMORROW)), undefined, "거부되면 어느 날짜도 쓰지 않음");

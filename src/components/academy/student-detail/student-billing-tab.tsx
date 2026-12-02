@@ -1,20 +1,16 @@
 "use client";
 
-import { FirebaseError } from "firebase/app";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { LessonRecordDialog } from "@/components/academy/attendance/lesson-record-dialog";
 import { SessionLogModal } from "@/components/academy/session-log-modal";
 import { TuitionInvoiceModal } from "@/components/academy/tuition-invoice-modal";
+import { ChargeSessionModal, TuitionSettingModal } from "@/components/academy/student-detail/billing-modals";
 import {
-  chargeStudentSessions,
-  ChargeSessionModal,
-  recordStudentSessionComplete,
-  SessionCompleteConfirmModal,
-  TuitionSettingModal,
-} from "@/components/academy/student-detail/billing-modals";
-import {
+  isAutoSessionLog,
   loadStudentInvoices,
   loadStudentPayments,
   loadStudentSessionLogs,
+  sessionLogTitle,
   type StudentInvoiceRow,
   type StudentPaymentRow,
   type StudentSessionLogRow,
@@ -26,6 +22,8 @@ import {
   invoiceDueState,
 } from "@/lib/academy/student-detail/invoice-due-state";
 import { seoulDateString } from "@/lib/academy/attendance-records";
+import { extraSessionCount } from "@/lib/academy/attendance-rules";
+import { callStudentSessions } from "@/lib/academy/use-lesson-actions";
 import type { StudentVM } from "@/lib/academy/student-row";
 import type { StudentAccess } from "@/lib/academy/use-student-access";
 import type { AcademyPaymentStatus } from "@/lib/firebase/attn-schema";
@@ -54,11 +52,6 @@ function fmtDate(ms: number): string {
     month: "numeric",
     day: "numeric",
   });
-}
-
-function errMsg(e: unknown): string {
-  if (e instanceof FirebaseError) return e.message || "요청에 실패했습니다.";
-  return e instanceof Error && e.message ? e.message : "요청에 실패했습니다.";
 }
 
 type Loaded<T> = { state: "loading" } | { state: "ok"; rows: T[] } | { state: "error"; message: string };
@@ -117,7 +110,7 @@ export function StudentBillingTab({
   const [reloadKey, setReloadKey] = useState(0);
   const [tuitionOpen, setTuitionOpen] = useState(false);
   const [chargeOpen, setChargeOpen] = useState(false);
-  const [completeOpen, setCompleteOpen] = useState(false);
+  const [lessonOpen, setLessonOpen] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
   const [invoiceOpen, setInvoiceOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -134,31 +127,18 @@ export function StudentBillingTab({
   const invoices = useLoaded<StudentInvoiceRow>(access.invoices, loadInvoices, reloadKey);
   const payments = useLoaded<StudentPaymentRow>(access.payments, loadPayments, reloadKey);
 
-  const onComplete = async () => {
-    setBusy(true);
-    try {
-      await recordStudentSessionComplete(academyId, student.id);
-      onNoticeAction(`${student.name} 수업 완료 기록이 저장되었습니다.`);
-      setCompleteOpen(false);
-      reload();
-    } catch (e) {
-      onNoticeAction(errMsg(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const onCharge = async (n: number) => {
     setBusy(true);
-    try {
-      await chargeStudentSessions(academyId, student, n);
-      onNoticeAction(`${student.name}에게 ${n}회 충전했습니다.`);
-      setChargeOpen(false);
-    } catch (e) {
-      onNoticeAction(errMsg(e));
-    } finally {
-      setBusy(false);
+    // 3-C: 충전은 서버 함수(충전 로그 + 납부 안내 상태 초기화)
+    const res = await callStudentSessions(academyId, student.id, "charge", { count: n });
+    setBusy(false);
+    if (!res.ok) {
+      onNoticeAction(res.message);
+      return;
     }
+    onNoticeAction(`${student.name}에게 ${n}회 충전했습니다.`);
+    setChargeOpen(false);
+    reload();
   };
 
   return (
@@ -180,30 +160,30 @@ export function StudentBillingTab({
         )}
         {isSession && student.sessionBalance != null ? (
           <p className={`mt-1 text-xs ${student.sessionBalance < 0 ? "font-medium text-red-700" : "text-neutral-600"}`}>
-            잔여 {student.sessionBalance}회{student.sessionBalance < 0 ? " (초과 수업)" : ""}
+            잔여 {student.sessionBalance}회{student.sessionBalance < 0 ? ` (초과 ${extraSessionCount(student.sessionBalance)}회)` : ""}
           </p>
         ) : null}
         {student.tuitionReminderConfirmed ? (
           <p className="mt-1 text-[11px] font-medium text-emerald-700">✓ 학부모 납부 알림 확인 완료</p>
         ) : null}
-        {access.tuitionEdit || (isSession && access.sessionComplete) ? (
+        {access.tuitionEdit || (isSession && (access.recordLesson(student) || access.sessionWrite)) ? (
           <div className="mt-3 flex flex-wrap gap-1.5">
             {access.tuitionEdit ? (
               <button type="button" className={btnClass} onClick={() => setTuitionOpen(true)}>
                 원비 설정
               </button>
             ) : null}
-            {isSession && access.sessionComplete ? (
+            {isSession && access.recordLesson(student) ? (
               <button
                 type="button"
                 className={`${btnClass} border-violet-300/70 bg-violet-50/70 text-violet-800`}
                 disabled={busy}
-                onClick={() => setCompleteOpen(true)}
+                onClick={() => setLessonOpen(true)}
               >
-                수업 완료
+                수업 기록
               </button>
             ) : null}
-            {isSession && access.tuitionEdit ? (
+            {isSession && access.sessionWrite ? (
               <button
                 type="button"
                 className="rounded-[8px] bg-violet-700 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-40"
@@ -220,7 +200,7 @@ export function StudentBillingTab({
       {isSession && access.sessionLogs ? (
         <section className={sectionClass}>
           <div className="mb-1 flex items-center justify-between">
-            <h3 className="text-xs font-semibold text-foreground">수업 완료 기록</h3>
+            <h3 className="text-xs font-semibold text-foreground">회차 기록</h3>
             <button type="button" className={btnClass} onClick={() => setLogsOpen(true)}>
               전체 기록
             </button>
@@ -229,9 +209,20 @@ export function StudentBillingTab({
             value={logs}
             empty="최근 기록이 없습니다."
             render={(l) => (
-              <li key={l.id} className="flex justify-between py-1.5 text-xs">
-                <span className="text-foreground">{fmtDate(l.recordedAtMs)}</span>
-                {l.wasExtra ? <span className="text-red-700">초과 수업</span> : null}
+              <li key={l.id} className="flex items-center justify-between gap-2 py-1.5 text-xs">
+                <span className="min-w-0 break-keep text-foreground">
+                  {sessionLogTitle(l)}
+                  <span className="ml-1 text-[10px] text-neutral-500">{fmtDate(l.recordedAtMs)}</span>
+                </span>
+                <span className="shrink-0">
+                  {l.source === "charge" ? (
+                    <span className="text-violet-700">+{l.delta ?? 0}회</span>
+                  ) : l.wasExtra ? (
+                    <span className="text-red-700">초과 수업</span>
+                  ) : isAutoSessionLog(l) ? (
+                    <span className="text-neutral-500">−1회</span>
+                  ) : null}
+                </span>
               </li>
             )}
           />
@@ -315,14 +306,23 @@ export function StudentBillingTab({
           onSaved={() => onNoticeAction("원비 설정을 저장했습니다.")}
         />
       ) : null}
-      {completeOpen ? (
-        <SessionCompleteConfirmModal
-          student={student}
-          busy={busy}
-          onCancel={() => {
-            if (!busy) setCompleteOpen(false);
+      {lessonOpen ? (
+        <LessonRecordDialog
+          academyId={academyId}
+          student={{
+            id: student.id,
+            name: student.name,
+            sessionBased: true,
+            sessionBalance: student.sessionBalance ?? null,
           }}
-          onConfirm={() => void onComplete()}
+          initialDate={seoulDateString()}
+          dateEditable={access.recordAbsence}
+          via="billing_tab"
+          onRecordedAction={(message) => {
+            onNoticeAction(message);
+            reload();
+          }}
+          onCloseAction={() => setLessonOpen(false)}
         />
       ) : null}
       {chargeOpen ? (
@@ -340,6 +340,7 @@ export function StudentBillingTab({
           academyId={academyId}
           studentId={student.id}
           studentName={student.name}
+          canCancel={access.sessionWrite}
           onClose={() => {
             setLogsOpen(false);
             reload();

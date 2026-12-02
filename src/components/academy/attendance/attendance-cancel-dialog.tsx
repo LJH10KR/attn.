@@ -12,7 +12,12 @@ import {
 } from "@/lib/academy/attendance-rules";
 
 /** 화면이 아는 그날 반 출결(구독 중인 반만) */
-export type KnownClassRecord = { className: string; status: ClassStatus };
+export type KnownClassRecord = {
+  className: string;
+  status: ClassStatus;
+  /** 3-C 미등원에 딸린 결석 — 미등원 취소 때 함께 지워지므로 막지 않는다 */
+  withArrival?: boolean;
+};
 
 /**
  * 취소 확인 창 대상(2-J). 3-A: `past`면 지난 날짜 정정(지우기) — 학부모 알림 없음·정정 기록이 남음,
@@ -82,11 +87,13 @@ export function attendanceCancelDialogText(t: AttendanceCancelTarget): DialogTex
         };
   }
   const what = t.status === "present" ? "등원" : "미등원";
+  const blocking = t.knownClassRecords.filter((r) => !(t.status === "absent" && r.withArrival === true));
+  const linkedCount = t.knownClassRecords.length - blocking.length;
   const rawBlock = arrivalCancelBlock({
     status: t.status,
     reason: t.reason,
     billed: t.billed,
-    classRecordCount: t.knownClassRecords.length,
+    classRecordCount: blocking.length,
     departed: t.departed === true,
   });
   // 지난 날짜 정정은 질병·학원 사정 미등원도 지울 수 있다(출결 권한만 쓰는 화면)
@@ -99,7 +106,7 @@ export function attendanceCancelDialogText(t: AttendanceCancelTarget): DialogTex
     };
   }
   if (block === "has_class_records") {
-    const list = t.knownClassRecords.map((r) => `${r.className} ${CLASS_STATUS_LABELS[r.status]}`).join(", ");
+    const list = blocking.map((r) => `${r.className} ${CLASS_STATUS_LABELS[r.status]}`).join(", ");
     return {
       title: `${what} 기록을 ${past ? "지울" : "취소할"} 수 없습니다`,
       body: past
@@ -130,7 +137,7 @@ export function attendanceCancelDialogText(t: AttendanceCancelTarget): DialogTex
     body:
       t.status === "present"
         ? `${NOTIFY_LINE} 취소하면 등원 전으로 돌아가, 수업 출석·결석은 다시 등원 처리한 뒤 기록할 수 있습니다.`
-        : NOTIFY_LINE,
+        : `${NOTIFY_LINE}${linkedCount > 0 ? ` 함께 기록된 수업 결석 ${linkedCount}개도 지워지고 회차는 되돌려집니다.` : ""}`,
     confirmLabel: `${what} 기록 취소`,
   };
 }

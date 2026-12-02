@@ -304,6 +304,72 @@ describe("휴강(classCancellations, 3-B)", () => {
   });
 });
 
+describe("개별 수업 기록(lessonRecords, 3-C)", () => {
+  beforeEach(async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, p("lessonRecords", "l1")), {
+        academyId: ACADEMY, studentId: S1, date: DATE, startTime: "15:10", durationMinutes: 50, status: "present",
+      });
+      await setDoc(doc(db, p("lessonRecords", "l2")), {
+        academyId: ACADEMY, studentId: S2, date: DATE, startTime: "16:00", durationMinutes: 40, status: "late", lateMinutes: 5,
+      });
+    });
+  });
+  const lessonRef = (db, id = "l1") => doc(db, p("lessonRecords", id));
+  const studentLessons = (db, sid, date = DATE) =>
+    query(collection(db, p("lessonRecords")), where("studentId", "==", sid), where("date", "==", date));
+
+  it("원장·출결·청구서 권한은 날짜 목록·학생별 기간 조회·단건을 읽는다", async () => {
+    for (const uid of [OWNER, "staff-attendance", "staff-billing"]) {
+      const db = dbAs(uid);
+      const snap = await assertSucceeds(getDocs(query(collection(db, p("lessonRecords")), where("date", "==", DATE))));
+      if (snap.size !== 2) throw new Error(`${uid}: expected 2, got ${snap.size}`);
+      await assertSucceeds(
+        getDocs(
+          query(
+            collection(db, p("lessonRecords")),
+            where("studentId", "==", S1),
+            where("date", ">=", "2026-11-01"),
+            where("date", "<=", "2026-11-30"),
+            orderBy("date", "desc"),
+          ),
+        ),
+      );
+      await assertSucceeds(getDoc(lessonRef(db)));
+    }
+  });
+
+  it("권한 없는 담당 선생님은 담당 학생의 studentId == 목록(없는 날 포함)·단건을 읽는다", async () => {
+    const db = dbAs("t-a");
+    const snap = await assertSucceeds(getDocs(studentLessons(db, S1)));
+    if (snap.size !== 1) throw new Error(`expected 1, got ${snap.size}`);
+    await assertSucceeds(getDocs(studentLessons(db, S1, "2026-11-05")));
+    await assertSucceeds(getDoc(lessonRef(db)));
+  });
+
+  it("담당 선생님도 다른 학생 목록·조건 없는 목록·다른 학생 단건은 거부", async () => {
+    const db = dbAs("t-a");
+    await assertFails(getDocs(studentLessons(db, S2)));
+    await assertFails(getDocs(query(collection(db, p("lessonRecords")), where("date", "==", DATE))));
+    await assertFails(getDoc(lessonRef(db, "l2")));
+  });
+
+  it("비활성 선생님·반 관리만·원생 관리만 직원·학부모는 거부", async () => {
+    for (const uid of ["t-a-inactive", "staff-classes", "staff-students", PARENT]) {
+      await assertFails(getDocs(studentLessons(dbAs(uid), S1)));
+      await assertFails(getDoc(lessonRef(dbAs(uid))));
+    }
+  });
+
+  it("쓰기는 원장·출결 권한·담당 선생님 포함 모두 거부", async () => {
+    for (const uid of [OWNER, "staff-attendance", "t-a"]) {
+      await assertFails(setDoc(lessonRef(dbAs(uid), "l9"), { studentId: S1, date: DATE, status: "present" }));
+      await assertFails(setDoc(lessonRef(dbAs(uid)), { studentId: S1, date: DATE, status: "late" }));
+    }
+  });
+});
+
 describe("정정 이력(attendanceCorrections, 3-A)", () => {
   beforeEach(async () => {
     await testEnv.withSecurityRulesDisabled(async (ctx) => {

@@ -102,7 +102,46 @@ export type StudentSessionLogRow = {
   recordedAtMs: number;
   /** 잔여 0 이하에서 기록된 초과 수업 */
   wasExtra: boolean;
+  /** 3-C 출처 — 없으면 옛 클라이언트 기록(수동) */
+  source: "class_attendance" | "lesson_record" | "charge" | null;
+  delta: number | null;
+  lessonDate: string | null;
+  className: string | null;
+  durationMinutes: number | null;
 };
+
+/** 회차 기록 한 줄 문구(C9) — "자동 · ○○반 · 11월 30일" / "개별 수업 · 50분 · 12월 1일" / "충전 +8회" / "수동 · 12월 1일 14:05" */
+export function sessionLogTitle(l: StudentSessionLogRow): string {
+  const day = (d: string) => {
+    const [, m, dd] = d.split("-").map(Number);
+    return `${m}월 ${dd}일`;
+  };
+  if (l.source === "class_attendance") return `자동 · ${l.className ?? "반"}${l.lessonDate ? ` · ${day(l.lessonDate)}` : ""}`;
+  if (l.source === "lesson_record") {
+    return `개별 수업${l.durationMinutes ? ` · ${l.durationMinutes}분` : ""}${l.lessonDate ? ` · ${day(l.lessonDate)}` : ""}`;
+  }
+  if (l.source === "charge") return `충전 +${l.delta ?? 0}회`;
+  return "수동";
+}
+
+/** 출결(반 출결·개별 수업)에서 생긴 차감 — 회차 기록 화면에서는 취소할 수 없다 */
+export function isAutoSessionLog(l: Pick<StudentSessionLogRow, "source">): boolean {
+  return l.source === "class_attendance" || l.source === "lesson_record";
+}
+
+export function toSessionLogRow(id: string, get: (k: string) => unknown): StudentSessionLogRow {
+  const src = get("source");
+  return {
+    id,
+    recordedAtMs: millis(get("recordedAt")),
+    wasExtra: get("wasExtra") === true,
+    source: src === "class_attendance" || src === "lesson_record" || src === "charge" ? src : null,
+    delta: typeof get("delta") === "number" ? (get("delta") as number) : null,
+    lessonDate: typeof get("lessonDate") === "string" ? (get("lessonDate") as string) : null,
+    className: typeof get("className") === "string" ? (get("className") as string) : null,
+    durationMinutes: typeof get("durationMinutes") === "number" ? (get("durationMinutes") as number) : null,
+  };
+}
 
 export async function loadStudentSessionLogs(
   academyId: string,
@@ -116,9 +155,5 @@ export async function loadStudentSessionLogs(
       limit(max),
     ),
   );
-  return snap.docs.map((d) => ({
-    id: d.id,
-    recordedAtMs: millis(d.get("recordedAt")),
-    wasExtra: d.get("wasExtra") === true,
-  }));
+  return snap.docs.map((d) => toSessionLogRow(d.id, (k) => d.get(k)));
 }

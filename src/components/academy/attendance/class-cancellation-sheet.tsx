@@ -33,6 +33,7 @@ export function ClassCancellationSheet({
   classEnded,
   hasLesson,
   recordCount,
+  linkedCount = 0,
   cancellation,
   onSubmitAction,
   onCloseAction,
@@ -48,6 +49,10 @@ export function ClassCancellationSheet({
    * null = 모름(반 관리 목록) — 화면에서 미리 막지 않고, 출결이 있으면 서버 거부 문구를 시트 안에 보여 준다.
    */
   recordCount: number | null;
+  /**
+   * 3-C P2: 미등원에 딸린 결석 수 — `recordCount`에서 뺀 값. 휴강을 기록하면 함께 지워지고 회차가 되돌려진다(서버가 처리).
+   */
+  linkedCount?: number;
   cancellation: DayCancellation | null;
   /** cancelled false = 휴강 취소 */
   onSubmitAction: (p: { cancelled: boolean; memo?: string }) => Promise<CallOutcome>;
@@ -114,6 +119,11 @@ export function ClassCancellationSheet({
             </p>
           ) : (
             <div className="mt-3">
+              {!exists && linkedCount > 0 ? (
+                <p className="mb-2 break-keep rounded-xl bg-violet-500/10 px-3 py-2 text-xs text-violet-900">
+                  미등원에 딸린 수업 결석 {linkedCount}건은 휴강과 함께 지워지고, 차감된 회차는 되돌려집니다.
+                </p>
+              ) : null}
               <div className="mb-1 flex items-center justify-between">
                 <label htmlFor="cancellation-memo" className="text-[11px] text-neutral-600">
                   메모(선택 · 학부모에게 보이지 않음)

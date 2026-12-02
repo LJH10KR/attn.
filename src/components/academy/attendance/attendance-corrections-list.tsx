@@ -15,6 +15,13 @@ function hhmmOf(v: unknown): string | null {
 /** 이력의 전·후 상태 한 줄 — "미등원(질병)"·"등원 14:30"·"출석"·"지각 10분"·"결석(기타)"·"하원 18:05"·"휴강"·"없음" */
 function stateText(layer: Layer, s: Record<string, unknown> | null): string {
   if (layer === "class_cancel") return s ? "휴강" : "수업";
+  if (layer === "lesson") {
+    if (!s) return "없음";
+    const time = typeof s.startTime === "string" && s.startTime ? `${s.startTime} ` : "";
+    const dur = typeof s.durationMinutes === "number" ? ` ${s.durationMinutes}분` : "";
+    const what = s.status === "late" ? (typeof s.lateMinutes === "number" ? `지각 ${s.lateMinutes}분` : "지각") : "출석";
+    return `${time}${what}${dur}`;
+  }
   if (layer === "departure") {
     if (!s || s.departed !== true) return "하원 없음";
     const t = hhmmOf(s.leftAt);
@@ -32,12 +39,13 @@ function stateText(layer: Layer, s: Record<string, unknown> | null): string {
 }
 
 function noteOf(layer: Layer, s: Record<string, unknown> | null): string {
-  const key = layer === "arrival" ? "note" : layer === "class" ? "comment" : layer === "class_cancel" ? "memo" : null;
+  const key =
+    layer === "arrival" ? "note" : layer === "class" ? "comment" : layer === "class_cancel" || layer === "lesson" ? "memo" : null;
   const v = key ? s?.[key] : null;
   return typeof v === "string" ? v : "";
 }
 
-const NOTE_LABEL: Record<Layer, string> = { arrival: "메모", class: "코멘트", class_cancel: "휴강 메모", departure: "메모" };
+const NOTE_LABEL: Record<Layer, string> = { arrival: "메모", class: "코멘트", class_cancel: "휴강 메모", departure: "메모", lesson: "메모" };
 
 /** 한 건의 설명 — 상태가 같고 메모만 바뀌었으면 메모·코멘트 문구 */
 function describe(c: AttendanceCorrectionRow): string {
@@ -46,7 +54,9 @@ function describe(c: AttendanceCorrectionRow): string {
       ? "등원 기록:"
       : c.layer === "departure"
         ? "하원 기록:"
-        : c.layer === "class_cancel"
+        : c.layer === "lesson"
+          ? "개별 수업:"
+          : c.layer === "class_cancel"
           ? `${c.className ?? "반"} 휴강:`
           : `${c.className ?? "반"} 수업:`;
   const before = stateText(c.layer, c.before);

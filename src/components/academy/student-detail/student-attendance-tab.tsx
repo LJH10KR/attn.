@@ -5,17 +5,20 @@ import { httpsCallable } from "firebase/functions";
 import { useCallback, useEffect, useState } from "react";
 import { AbsenceRecordModal } from "@/components/academy/absence-record-modal";
 import { AttendanceReasonSheet } from "@/components/academy/attendance/attendance-reason-sheet";
+import { LessonEditDialog } from "@/components/academy/attendance/lesson-edit-dialog";
 import { formatRecordDate, seoulDateString } from "@/lib/academy/attendance-records";
 import {
   loadClassCancellations,
   loadStudentAttendance,
   loadStudentClassAttendance,
+  loadStudentLessons,
   type StudentAttendanceRow,
   type StudentCancellationRow,
   type StudentClassAttendanceRow,
+  type StudentLessonRow,
 } from "@/lib/academy/student-detail/attendance-source";
 import { classRecordLabel } from "@/lib/academy/attendance-labels";
-import { formatSeoulHHmm } from "@/lib/academy/attendance-rules";
+import { formatSeoulHHmm, lessonTimeLabel } from "@/lib/academy/attendance-rules";
 import { ABSENCE_REASON_LABELS } from "@/lib/firebase/attn-schema";
 import { getFirebaseFunctions } from "@/lib/firebase/client-app";
 
@@ -63,6 +66,9 @@ export function StudentAttendanceTab({
   const [rows, setRows] = useState<StudentAttendanceRow[]>([]);
   const [classRows, setClassRows] = useState<StudentClassAttendanceRow[]>([]);
   const [cancelRows, setCancelRows] = useState<StudentCancellationRow[]>([]);
+  const [lessonRows, setLessonRows] = useState<StudentLessonRow[]>([]);
+  const [lessonError, setLessonError] = useState<string | null>(null);
+  const [lessonEdit, setLessonEdit] = useState<StudentLessonRow | null>(null);
   const classIdsKey = classIds.join("|");
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -83,6 +89,14 @@ export function StudentAttendanceTab({
       ]);
       setRows(arrivals);
       setClassRows(classes);
+      // 3-C 개별 수업 — 실패해도 출결 기록은 보여 준다(색인 준비 전 등)
+      setLessonError(null);
+      setLessonRows(
+        await loadStudentLessons(academyId, studentId, range).catch(() => {
+          setLessonError("개별 수업 기록을 불러오지 못했습니다.");
+          return [] as StudentLessonRow[];
+        }),
+      );
       // 3-B 휴강(★16 읽기만) — 지금 반 ∪ 그 달 기록에 나온 반. 실패해도 출결 기록은 보여 준다
       const ids = new Set([...(classIdsKey ? classIdsKey.split("|") : []), ...classes.map((c) => c.classId)]);
       setCancelRows(await loadClassCancellations(academyId, ids, range).catch(() => []));
@@ -90,6 +104,7 @@ export function StudentAttendanceTab({
       setRows([]);
       setClassRows([]);
       setCancelRows([]);
+      setLessonRows([]);
       setError(e instanceof Error ? e.message : "출결 기록을 불러오지 못했습니다.");
     } finally {
       setBusy(false);
@@ -136,7 +151,12 @@ export function StudentAttendanceTab({
   const absences = rows.filter((r) => r.status === "absent");
   // 날짜 목록 = 등원 기록 ∪ 반 출결 ∪ 휴강(최근 날짜부터)
   const dates = [
-    ...new Set([...rows.map((r) => r.date), ...classRows.map((c) => c.date), ...cancelRows.map((c) => c.date)]),
+    ...new Set([
+      ...rows.map((r) => r.date),
+      ...classRows.map((c) => c.date),
+      ...cancelRows.map((c) => c.date),
+      ...lessonRows.map((l) => l.date),
+    ]),
   ].sort((a, b) => b.localeCompare(a));
   const rowByDate = new Map(rows.map((r) => [r.date, r]));
   const deductibleCount = absences.filter((r) => r.reason === "illness" || r.reason === "academy").length;
@@ -179,6 +199,7 @@ export function StudentAttendanceTab({
       </p>
 
       {error ? <p className="rounded-xl bg-red-50 px-3 py-2 text-xs text-red-700">{error}</p> : null}
+      {lessonError ? <p className="rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-900">{lessonError}</p> : null}
 
       {busy ? null : dates.length === 0 ? (
         <p className="py-10 text-center text-sm text-neutral-400">이 달의 출결 기록이 없습니다.</p>
@@ -187,6 +208,7 @@ export function StudentAttendanceTab({
           {dates.map((date) => {
             const r = rowByDate.get(date);
             const classesOfDay = classRows.filter((c) => c.date === date);
+            const lessonsOfDay = lessonRows.filter((l) => l.date === date);
             const cancelsOfDay = cancelRows.filter((c) => c.date === date);
             const deductible = r?.reason === "illness" || r?.reason === "academy";
             const confirming = confirmDate === date;
@@ -288,8 +310,9 @@ export function StudentAttendanceTab({
                               사유
                             </button>
                           ) : null}
-                          {/* 반 출결이 있는 날의 등원 기록은 지울 수 없다(서버도 거부, 2-I ★7) */}
-                          {classesOfDay.length === 0 ? (
+                          {/* 반 출결·개별 수업이 있는 날의 등원 기록은 지울 수 없다(서버도 거부, 2-I ★7) —
+                              3-C ★23: 미등원에 딸린 결석만 있으면 함께 지워지므로 막지 않는다 */}
+                          {lessonsOfDay.length === 0 && classesOfDay.every((c) => c.withArrival && r.status === "absent") ? (
                             <button
                               type="button"
                               disabled={deleteBusy}
@@ -308,6 +331,43 @@ export function StudentAttendanceTab({
                   <p className="mt-1 text-[10px] text-rose-800">
                     휴강 · {cancelsOfDay.map((c) => c.className).join(", ")}
                   </p>
+                ) : null}
+                {lessonsOfDay.length > 0 ? (
+                  <ul className="mt-1.5 space-y-1 border-t border-neutral-200/60 pt-1.5" aria-label="개별 수업">
+                    {lessonsOfDay.map((l) => (
+                      <li key={l.id} className="flex items-center gap-1.5 text-[11px]">
+                        <span className="shrink-0 rounded-full bg-violet-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-violet-800">
+                          개별 수업
+                        </span>
+                        <span className="min-w-0 truncate text-neutral-700">
+                          {lessonTimeLabel(l.startTime, l.durationMinutes)} · {l.durationMinutes}분
+                        </span>
+                        <span
+                          className={`ml-auto shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                            l.status === "late" ? "bg-violet-500/15 text-violet-900" : "bg-emerald-500/15 text-emerald-900"
+                          }`}
+                        >
+                          {l.status === "late" ? `지각${l.lateMinutes ? ` ${l.lateMinutes}분` : ""}` : "출석"}
+                        </span>
+                        {l.billing === "extra" ? (
+                          <span className="shrink-0 text-[10px] font-medium text-sky-700">추가 수업</span>
+                        ) : l.hasSessionDeduction ? (
+                          <span className="shrink-0 text-[10px] font-medium text-violet-700">회차 −1</span>
+                        ) : null}
+                        {l.corrected ? <span className="shrink-0 text-[10px] text-sky-800">정정됨</span> : null}
+                        {canRecord ? (
+                          <button
+                            type="button"
+                            className="shrink-0 rounded-[8px] border border-neutral-300/70 bg-white/70 px-1.5 py-0.5 text-[10px] text-neutral-700"
+                            onClick={() => setLessonEdit(l)}
+                            aria-label="개별 수업 고치기"
+                          >
+                            고치기
+                          </button>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
                 ) : null}
                 {classesOfDay.length > 0 ? (
                   <ul className="mt-1.5 space-y-1 border-t border-neutral-200/60 pt-1.5">
@@ -331,6 +391,9 @@ export function StudentAttendanceTab({
                         >
                           {classRecordLabel(c)}
                         </span>
+                        {c.hasSessionDeduction ? (
+                          <span className="shrink-0 text-[10px] font-medium text-violet-700">회차 −1</span>
+                        ) : null}
                         {c.corrected ? <span className="shrink-0 text-[10px] text-sky-800">정정됨</span> : null}
                         </div>
                         {c.comment ? <p className="truncate pl-1 text-[10px] text-neutral-500">💬 {c.comment}</p> : null}
@@ -360,6 +423,19 @@ export function StudentAttendanceTab({
             onNoticeAction(message);
             void fetchRows();
           }}
+        />
+      ) : null}
+      {lessonEdit ? (
+        <LessonEditDialog
+          academyId={academyId}
+          studentName={studentName}
+          lesson={lessonEdit}
+          via="student_detail"
+          onDoneAction={(message) => {
+            onNoticeAction(message);
+            void fetchRows();
+          }}
+          onCloseAction={() => setLessonEdit(null)}
         />
       ) : null}
       {addOpen ? (

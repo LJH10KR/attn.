@@ -225,8 +225,8 @@ export async function deleteStudentDocs(
   const refs: DocumentReference[] = [];
   for (const studentId of studentIds) {
     if (opts.classAttendance === "per_student") {
-      // 반 출결(2-I)·출결 정정 이력(3-A B6) — 학원 전체 삭제는 recursiveDelete가 함께 지운다
-      for (const col of ["attendance", "attendanceCorrections"] as const) {
+      // 반 출결(2-I)·출결 정정 이력(3-A B6)·개별 수업(3-C) — 학원 전체 삭제는 recursiveDelete가 함께 지운다
+      for (const col of ["attendance", "attendanceCorrections", "lessonRecords"] as const) {
         const snap = await db
           .collection(`academies/${academyId}/${col}`)
           .where("studentId", "==", studentId)

@@ -4,6 +4,7 @@ import { doc, getDoc, onSnapshot } from "firebase/firestore";
 import { httpsCallable } from "firebase/functions";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ModalPortal } from "@/components/ui/modal-portal";
+import { LessonRecordDialog } from "@/components/academy/attendance/lesson-record-dialog";
 import { StudentAttendanceTab } from "@/components/academy/student-detail/student-attendance-tab";
 import { StudentBillingTab } from "@/components/academy/student-detail/student-billing-tab";
 import { StudentDeleteDialog } from "@/components/academy/student-detail/student-delete-dialog";
@@ -196,10 +197,12 @@ export function StudentDetailSheet({
     withClassRecords: access.attendanceTab,
   });
   const [cancelTarget, setCancelTarget] = useState<AttendanceCancelTarget | null>(null);
+  /** 3-C 개별 수업 기록 창 — 반 있는 원생도(보강·같은 반 2회분) */
+  const [lessonOpen, setLessonOpen] = useState(false);
   const onCancelDone = useCallback((message: string) => showNotice(message), [showNotice]);
   const { cancelArrival } = useAttendanceActions(academyId, onCancelDone);
 
-  const childOpen = formOpen || deleteOpen || cancelTarget !== null;
+  const childOpen = formOpen || deleteOpen || cancelTarget !== null || lessonOpen;
   /** 수정 시트는 메모 읽기가 끝난 뒤(성공·실패)에만 연다 — 읽는 중에 열면 메모 기준값이 비어 저장 때 덮어쓸 수 있음 */
   const noteReady = !readNotes || note !== "loading";
   useEffect(() => {
@@ -334,16 +337,27 @@ export function StudentDetailSheet({
                       ))}
                     </div>
                   </div>
-                  {access.notifyPresent(student) ? (
-                    <button
-                      type="button"
-                      disabled={notifyBusy}
-                      onClick={() => void sendPresent()}
-                      className="shrink-0 rounded-2xl bg-[#222] px-3 py-2 text-xs font-medium text-white disabled:opacity-50"
-                    >
-                      {notifyBusy ? "전송 중…" : "등원 알림"}
-                    </button>
-                  ) : null}
+                  <div className="flex shrink-0 flex-col items-end gap-1.5">
+                    {access.notifyPresent(student) ? (
+                      <button
+                        type="button"
+                        disabled={notifyBusy}
+                        onClick={() => void sendPresent()}
+                        className="rounded-2xl bg-[#222] px-3 py-2 text-xs font-medium text-white disabled:opacity-50"
+                      >
+                        {notifyBusy ? "전송 중…" : "등원 알림"}
+                      </button>
+                    ) : null}
+                    {access.recordLesson(student) ? (
+                      <button
+                        type="button"
+                        onClick={() => setLessonOpen(true)}
+                        className="rounded-2xl border border-violet-300 bg-violet-50 px-3 py-2 text-xs font-medium text-violet-800"
+                      >
+                        수업 기록
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
                 {/* 등원 기록 구독 오류면 줄 전체를 숨김(마지막 값이 남지 않게) */}
                 {todayEnabled && !todayState.error && todayState.arrival ? (
@@ -478,6 +492,27 @@ export function StudentDetailSheet({
         </main>
       </div>
 
+      {lessonOpen && student ? (
+        <LessonRecordDialog
+          academyId={academyId}
+          student={{
+            id: student.id,
+            name: student.name,
+            sessionBased: student.weeklySessionCount != null,
+            sessionBalance: student.sessionBalance ?? null,
+          }}
+          initialDate={today.date}
+          dateEditable={access.recordAbsence}
+          arrivalStatus={
+            todayEnabled && !todayState.error && todayState.arrival !== undefined
+              ? (todayState.arrival?.status ?? null)
+              : undefined
+          }
+          via="student_detail"
+          onRecordedAction={(message) => showNotice(message)}
+          onCloseAction={() => setLessonOpen(false)}
+        />
+      ) : null}
       {formOpen && student && noteReady ? (
         <StudentFormSheet
           academyId={academyId}

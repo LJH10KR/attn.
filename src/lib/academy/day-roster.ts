@@ -57,6 +57,23 @@ export type DayClassRecord = {
   comment: string | null;
   corrected: boolean;
   hasSessionDeduction: boolean;
+  /** 3-C 미등원에 딸린 결석 */
+  withArrival: boolean;
+};
+
+/** 3-C 그날 개별 수업 한 건(`lessonRecords`) */
+export type DayLesson = {
+  id: string;
+  studentId: string;
+  startTime: string;
+  durationMinutes: number;
+  status: "present" | "late";
+  lateMinutes: number | null;
+  memo: string | null;
+  /** session = 회차제(−1 가능), extra = 월정액 추가 수업 */
+  billing: "session" | "extra";
+  hasSessionDeduction: boolean;
+  corrected: boolean;
 };
 
 export type RosterRow = {
@@ -95,7 +112,14 @@ export type RosterSection = {
   rows: RosterRow[];
 };
 
-export type NoClassRow = { studentId: string; name: string; gradeLabel: string; arrival: DayArrival };
+/** 3-C "수업 반 없는 원생 · 개별 수업" 줄 — 등원 기록이 없는 재원생도 포함(arrival null) */
+export type NoClassRow = {
+  studentId: string;
+  name: string;
+  gradeLabel: string;
+  arrival: DayArrival | null;
+  lessons: DayLesson[];
+};
 
 export type DayRoster = { sections: RosterSection[]; noClass: NoClassRow[] };
 
@@ -123,6 +147,8 @@ export function buildDayRoster(params: {
   records: readonly DayClassRecord[];
   /** 3-B 그날 휴강(반 id → 휴강) */
   cancellations?: ReadonlyMap<string, DayCancellation>;
+  /** 3-C 그날 개별 수업 */
+  lessons?: readonly DayLesson[];
 }): DayRoster {
   const { weekday, classes, students, arrivals, records } = params;
   const cancellations = params.cancellations ?? new Map<string, DayCancellation>();
@@ -198,12 +224,29 @@ export function buildDayRoster(params: {
     .sort((a, b) => a.className.localeCompare(b.className, "ko"));
   sections.push(...leftover);
 
+  // 3-C 수업 반 없는 원생 · 개별 수업 — ① 반이 하나도 없는 재원생 전원(등원 전도) ② 그날 반 명단에 없는데 등원 기록이 있는 원생
+  // ③ 그날 개별 수업 기록이 있는 원생(반 원생 포함 — 그 줄엔 개별 수업만 보임)
+  const lessonsByStudent = new Map<string, DayLesson[]>();
+  for (const l of params.lessons ?? []) {
+    const list = lessonsByStudent.get(l.studentId) ?? [];
+    list.push(l);
+    lessonsByStudent.set(l.studentId, list);
+  }
   const inSections = new Set(sections.flatMap((s) => s.rows.map((r) => r.studentId)));
-  const noClass: NoClassRow[] = [...arrivals.entries()]
-    .filter(([id]) => !inSections.has(id))
-    .map(([id, arrival]) => {
+  const noClassIds = new Set<string>();
+  for (const id of arrivals.keys()) if (!inSections.has(id)) noClassIds.add(id);
+  for (const s of students) if (s.status === "enrolled" && s.classIds.length === 0) noClassIds.add(s.id);
+  for (const id of lessonsByStudent.keys()) noClassIds.add(id);
+  const noClass: NoClassRow[] = [...noClassIds]
+    .map((id) => {
       const s = studentById.get(id);
-      return { studentId: id, name: s?.name || "(삭제된 원생)", gradeLabel: s?.gradeLabel ?? "", arrival };
+      return {
+        studentId: id,
+        name: s?.name || "(삭제된 원생)",
+        gradeLabel: s?.gradeLabel ?? "",
+        arrival: arrivals.get(id) ?? null,
+        lessons: (lessonsByStudent.get(id) ?? []).slice().sort((a, b) => a.startTime.localeCompare(b.startTime)),
+      };
     })
     .sort(byName);
 
@@ -243,7 +286,11 @@ export function summarizeDay(roster: DayRoster, filter: string): DaySummary {
       arrivalByStudent.set(r.studentId, r.arrival);
     }
   }
-  for (const n of noClass) arrivalByStudent.set(n.studentId, n.arrival);
+  // 3-C 반 없는 원생 줄은 반에도 있는 원생이면 등원 기록이 있을 때만(이중 집계·"기록 없음" 부풀리기 방지)
+  for (const n of noClass) {
+    if (!n.arrival && arrivalByStudent.has(n.studentId)) continue;
+    arrivalByStudent.set(n.studentId, n.arrival);
+  }
 
   const out: DaySummary = {
     present: 0, absent: 0, departed: 0, noRecord: 0, classPresent: 0, classLate: 0, classAbsent: 0, unprocessed: 0,
@@ -274,6 +321,6 @@ export function rosterFilterOptions(roster: DayRoster): { value: string; label: 
     const tag = s.cancellation ? " (휴강)" : s.kind === "leftover" ? " (기록만)" : "";
     opts.push({ value: s.classId, label: `${s.className}${tag}` });
   }
-  if (roster.noClass.length > 0) opts.push({ value: ROSTER_FILTER_NO_CLASS, label: "수업 반 없는 원생" });
+  if (roster.noClass.length > 0) opts.push({ value: ROSTER_FILTER_NO_CLASS, label: "수업 반 없는 원생 · 개별 수업" });
   return opts;
 }

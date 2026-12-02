@@ -67,6 +67,7 @@ export function ClassAttendanceControls({
   arrival,
   record,
   lateMinutes = null,
+  deducted = false,
   stateError,
   allowArrive,
   allowDepart = false,
@@ -88,6 +89,8 @@ export function ClassAttendanceControls({
   record: ClassStatus | undefined;
   /** 지각 분(지각 기록만) */
   lateMinutes?: number | null;
+  /** 3-C 이 기록으로 회차 1회를 차감함("회차 −1" 표시) */
+  deducted?: boolean;
   /** 구독 오류 — 버튼 옅게 */
   stateError: boolean;
   allowArrive: boolean;
@@ -133,6 +136,12 @@ export function ClassAttendanceControls({
   if (allowArrive && !stateError && !deletedBlock && (block === "not_arrived" || block === "absent_today")) {
     return (
       <div className="flex shrink-0 items-center gap-1.5">
+        {/* 3-C ★21 미등원 날의 수업 결석(미등원에 딸린 결석 포함)도 보여 준다 */}
+        {block === "absent_today" && record === "absent" ? (
+          <span className="rounded-full bg-amber-500/20 px-2 py-1 text-[10px] font-semibold text-amber-950">
+            수업 결석{deducted ? " · 회차 −1" : ""}
+          </span>
+        ) : null}
         {block === "absent_today" && arrival ? (
           <button
             type="button"

@@ -68,6 +68,8 @@ export function classAttendanceBlock(params: {
   arrival: ArrivalSnapshot;
   /** 3-B 그날 그 반 휴강 */
   classCancelled?: boolean;
+  /** 3-C ★21: 기록할 상태 — 결석이면 미등원 날에도 허용(출석·지각은 등원 날만) */
+  next?: ClassStatus;
 }): ClassAttendanceBlock | null {
   if (!params.studentActive) return "inactive_student";
   if (!params.isMember) return "not_member";
@@ -75,7 +77,9 @@ export function classAttendanceBlock(params: {
   if (!params.hasLessonToday) return "no_lesson_today";
   if (params.classCancelled) return "class_cancelled";
   if (!params.arrival) return "not_arrived";
-  if (params.arrival.status === "absent") return params.arrival.billed ? "billed_absent" : "absent_today";
+  if (params.arrival.status === "absent" && params.next !== "absent") {
+    return params.arrival.billed ? "billed_absent" : "absent_today";
+  }
   return null;
 }
 
@@ -83,8 +87,9 @@ export function classAttendanceBlock(params: {
  * 등원 기록 전환 판단(버튼).
  * - unchanged: 같은 상태 — 기록·알림 그대로
  * - billed: 차감 잠금 날짜 — 바꾸지 않음
- * - has_class_records: 등원 → 미등원인데 그날 반 출결이 있음
+ * - has_class_records: 등원 → 미등원인데 그날 반 **출석·지각**이 있음(3-C ★22 — 결석만 있으면 허용)
  * - has_departure: 등원 → 미등원인데 하원 기록이 있음(3-B H3 — 하원 기록을 먼저 취소)
+ * `classRecordCount` = 그날 반 출석·지각 수(호출한 쪽이 센다).
  */
 export type ArrivalTransition = "ok" | "unchanged" | "billed" | "has_class_records" | "has_departure";
 
@@ -177,7 +182,8 @@ export function classPushBody(
 
 /**
  * 등원 기록 취소 판단(2-J) — 기록이 있을 때만 부른다. 검사 순서: 반 출결 → 차감 잠금 → 사유.
- * - has_class_records: 그날 반 출결이 있음(출석·결석을 먼저 취소)
+ * - has_class_records: 그날 반 출결이 있음(출석·결석을 먼저 취소) — 3-C ★23: 미등원에 딸린 결석(`withArrival`)은
+ *   미등원과 함께 지워지므로 세지 않는다(`classRecordCount` = 딸리지 않은 반 출결 수, 호출한 쪽이 센다).
  * - billed: 차감 잠금 날짜
  * - reason_locked: 질병·학원 사정 미등원(월정액 차감 근거 — 출결 권한의 출결 탭에서만 정정)
  * 등원, 기타(general)·사유 없는 예전 미등원은 null(취소 가능).
@@ -317,8 +323,6 @@ export const DETAILS_PERMISSION_MESSAGE = "출결 사유·메모는 원장이나
 /** 오늘 기록 함수에 오늘이 아닌 날짜가 온 경우(B1 — 화면이 자정을 넘긴 채 열려 있음) */
 export const RECORD_NOT_TODAY_MESSAGE = "오늘 기록만 처리할 수 있습니다. 화면을 새로고침해 주세요.";
 
-export const SESSION_DEDUCTION_LOCKED_MESSAGE = "회차 차감이 연결된 기록이라 정정할 수 없습니다.";
-
 export const REASON_NOT_ABSENT_MESSAGE = "사유는 미등원·결석 기록에만 고를 수 있습니다.";
 
 /** 지난 날짜 등원 기록 정정의 다음 상태(`null` = 기록 지우기) */
@@ -345,6 +349,7 @@ export type ArrivalCorrectionPrev = {
  * - billed: 차감 잠금 날(상태·삭제·사유·시각 모두 거부, 메모는 `updateAttendanceDetails`로)
  * - has_class_records: 등원 → 미등원·삭제인데 그날 반 출결이 있음
  * - has_departure: 등원 → 미등원·삭제인데 하원 기록이 있음(3-B H3)
+ * 3-C `classRecordCount` = 미등원으로 바꿀 때는 그날 반 출석·지각 수(★22), 지울 때는 딸리지 않은 반 출결 수(★23).
  */
 export type ArrivalCorrectionCheck = "ok" | "unchanged" | "billed" | "has_class_records" | "has_departure";
 
@@ -367,37 +372,40 @@ export function arrivalCorrectionCheck(
 }
 
 export function arrivalCorrectionClassRecordsMessage(date: string, count: number, deleting: boolean): string {
-  const what = deleting ? "등원 기록을 지울" : "미등원으로 바꿀";
-  return `${dateLabel(date)}에는 수업 출결 기록이 ${count}건 있어 ${what} 수 없습니다. 수업 출결을 먼저 정정해 주세요.`;
+  return deleting
+    ? `${dateLabel(date)}에는 수업 출결 기록이 ${count}건 있어 등원 기록을 지울 수 없습니다. 수업 출결을 먼저 정정해 주세요.`
+    : `${dateLabel(date)}에는 수업 출석·지각 기록이 ${count}건 있어 미등원으로 바꿀 수 없습니다. 수업 출결을 먼저 정정해 주세요.`;
+}
+
+/** 오늘 등원 → 미등원 거부 문구(3-C ★22 — 출석·지각만 셈) */
+export function arrivalAbsentClassRecordsMessage(count: number): string {
+  return `오늘 수업 출석·지각 기록이 ${count}건 있어 미등원으로 바꿀 수 없습니다.`;
 }
 
 /**
  * 지난 날짜 반 출결 정정 판단(만들기·바꾸기·지우기). 재원·종강·그날 수업은 보지 않는다(A4).
- * 검사 순서: 회차 차감 연결 → (지우기면 통과) → 반 원생 → 그날 등원.
+ * 검사 순서: (지우기면 통과) → 반 원생 → 그날 등원.
+ * 3-C: 회차 차감이 연결된 기록도 고칠 수 있다(차감은 같은 트랜잭션에서 되돌림·다시 차감 — ★4),
+ * 결석은 미등원 날에도 기록할 수 있다(★21).
  */
-export type ClassCorrectionBlock = "session_deduction" | "not_member" | "not_arrived" | "absent_day";
+export type ClassCorrectionBlock = "not_member" | "not_arrived" | "absent_day";
 
 export function classCorrectionBlock(params: {
   next: ClassStatus | null;
   recordExists: boolean;
-  hasSessionDeduction: boolean;
   /** 현재 그 반 원생(`classIds`) */
   isMember: boolean;
   arrival: ArrivalSnapshot;
 }): ClassCorrectionBlock | null {
-  // 3-C 회차 자동 차감 연결 때 "차감을 되돌린 뒤"로 바꾼다(cancelClassAttendance ★4와 같은 자리)
-  if (params.recordExists && params.hasSessionDeduction) return "session_deduction";
   if (params.next === null) return null;
   if (!params.recordExists && !params.isMember) return "not_member";
   if (!params.arrival) return "not_arrived";
-  if (params.arrival.status === "absent") return "absent_day";
+  if (params.arrival.status === "absent" && params.next !== "absent") return "absent_day";
   return null;
 }
 
 export function classCorrectionBlockMessage(block: ClassCorrectionBlock, date: string): string {
   switch (block) {
-  case "session_deduction":
-    return SESSION_DEDUCTION_LOCKED_MESSAGE;
   case "not_member":
     return `이 반 원생이 아니어서 ${dateLabel(date)} 수업 출결을 새로 기록할 수 없습니다.`;
   case "not_arrived":
@@ -591,8 +599,8 @@ export const ATTENDANCE_NOTIFY_TYPE_LABELS: Record<AttendanceNotifyType, string>
   correction: "정정(취소)",
 };
 
-/** 알림 맥락 */
-export type AttendanceNotifyContextName = "arrival" | "class" | "departure";
+/** 알림 맥락(3-C: 개별 수업 `lesson`) */
+export type AttendanceNotifyContextName = "arrival" | "class" | "departure" | "lesson";
 /** 알림 기록 kind — 등원 맥락 present/absent, 반 present/late/absent, 하원 left */
 export type AttendanceNotifyKind = "present" | "late" | "absent" | "left";
 
@@ -606,6 +614,8 @@ export function notifyTypeFor(p: {
 }): AttendanceNotifyType {
   if (p.context === "departure") return "departure";
   if (p.context === "class") return p.kind === "late" ? "classLate" : p.kind === "absent" ? "classAbsent" : "classPresent";
+  // 3-C ★19 개별 수업은 수업 출석·지각 종류를 따른다(결석 없음)
+  if (p.context === "lesson") return p.kind === "late" ? "classLate" : "classPresent";
   return p.kind === "absent" ? "arrivalAbsent" : "arrival";
 }
 
@@ -632,7 +642,8 @@ export function readNotifySettings(raw: unknown): Record<AttendanceNotifyType, b
 
 /**
  * 다시 보내기 — 지금 기록이 그 알림과 같은 상태인지(B9).
- * `arrival`: 그날 등원 기록(없으면 null), `classStatus`: 그날 그 반 출결(없으면 null).
+ * `arrival`: 그날 등원 기록(없으면 null), `classStatus`: 그날 그 반 출결(없으면 null),
+ * `lessonStatus`: 3-C 그 개별 수업 기록(없으면 null).
  */
 export function resendStateMatches(
   item: {
@@ -645,9 +656,14 @@ export function resendStateMatches(
   now: {
     arrival: { status: AttendanceStatus; reason: string | null; departed: boolean } | null;
     classStatus: ClassStatus | null;
+    lessonStatus?: ClassStatus | null;
   },
 ): boolean {
   const { arrival, classStatus } = now;
+  if (item.context === "lesson") {
+    const lessonStatus = now.lessonStatus ?? null;
+    return item.action === "cancel" ? lessonStatus === null : lessonStatus === item.kind;
+  }
   if (item.context === "departure") {
     return item.action === "cancel" ? arrival?.status === "present" && !arrival.departed : arrival?.departed === true;
   }
@@ -668,3 +684,230 @@ export const RESEND_MESSAGES = {
   notFound: "알림 기록을 찾을 수 없습니다.",
   permission: "알림 다시 보내기는 원장이나 출결 권한이 있는 직원만 할 수 있습니다.",
 } as const;
+
+/*
+ * ── 3-C 회차 자동 차감·개별 수업·미등원 날 반 결석 ── 결정 `docs/stage3-handoff/3-C-decisions.md`, 계획 `3-C-plan.md`.
+ * 회차 규칙 하나: 출석·지각한 수업 기록(반 수업·개별 수업)과 사유 "기타" 반 결석 1건 = 1회, 질병·학원 사정 결석 = 0회.
+ * 차감은 "0회 → 1회"로 바뀔 때만(★1·★2 — 배포 전 기록을 고쳐도 소급 차감 없음), 차감 표시가 있는 기록이 0회가 되면 되돌림.
+ */
+
+/** 회차제 원생(★3·Q1) — 주당 횟수(1~7)가 있으면(결제 탭·학부모 회차 카드·납부 안내와 같은 기준) */
+export function isSessionBasedStudent(data: { weeklySessionCount?: unknown } | null | undefined): boolean {
+  const v = data?.weeklySessionCount;
+  return typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 7;
+}
+
+/** 회차 단위를 셀 기록 — 반 출결(상태·사유) 또는 개별 수업(항상 출석·지각). 기록 없음 = null */
+export type SessionUnitRecord =
+  | { layer: "class"; status: ClassStatus; reason: string | null }
+  | { layer: "lesson" }
+  | null;
+
+/** 기록 한 건의 회차 단위(★1) */
+export function sessionUnitsOf(rec: SessionUnitRecord): 0 | 1 {
+  if (!rec) return 0;
+  if (rec.layer === "lesson") return 1;
+  if (rec.status !== "absent") return 1;
+  return rec.reason === "illness" || rec.reason === "academy" ? 0 : 1;
+}
+
+/**
+ * 장부 동작(★1) — 차감 표시가 있으면 0회가 될 때 되돌림, 없으면 0 → 1이고 지금 회차제일 때만 차감.
+ * - keep: 차감을 그대로 둠 / none: 아무것도 하지 않음
+ */
+export type SessionLedgerAction = "deduct" | "revert" | "keep" | "none";
+
+export function sessionLedgerAction(p: {
+  deducted: boolean;
+  prevUnits: 0 | 1;
+  nextUnits: 0 | 1;
+  sessionBased: boolean;
+}): SessionLedgerAction {
+  if (p.deducted) return p.nextUnits === 0 ? "revert" : "keep";
+  if (p.prevUnits === 0 && p.nextUnits === 1 && p.sessionBased) return "deduct";
+  return "none";
+}
+
+/** 초과 수업 횟수(★7) = max(0, −잔여) */
+export function extraSessionCount(balance: unknown): number {
+  return typeof balance === "number" && Number.isFinite(balance) && balance < 0 ? -balance : 0;
+}
+
+/** 문서 값 → 초과 수업 날짜 목록(문자열만) */
+export function readExtraSessionDates(raw: unknown): string[] {
+  return Array.isArray(raw) ? raw.filter((d): d is string => typeof d === "string") : [];
+}
+
+/**
+ * 초과 수업 날짜 목록 정리(★8) — 같은 날 두 번이면 그 날짜 두 번.
+ * `remove`를 하나만 빼고 `add`를 끝에 넣은 뒤, 길이를 max(0, −다음 잔여)로 줄인다(오래된 것부터 버림).
+ * 빈 배열이면 호출한 쪽이 필드를 지운다. 날짜를 지어내지는 않는다(목록이 짧을 수 있음 — 횟수는 잔여로 센다).
+ */
+export function nextExtraSessionDates(
+  list: readonly string[],
+  nextBalance: number,
+  change: { add?: string | null; remove?: string | null } = {},
+): string[] {
+  const out = [...list];
+  if (change.remove) {
+    const i = out.lastIndexOf(change.remove);
+    if (i >= 0) out.splice(i, 1);
+  }
+  if (change.add) out.push(change.add);
+  const keep = extraSessionCount(nextBalance);
+  return keep === 0 ? [] : out.slice(Math.max(0, out.length - keep));
+}
+
+/** 초과 날짜 표시 — 같은 날을 묶어 "12월 1일 ×2"(날짜 순) */
+export function extraSessionDatesLabel(list: readonly string[]): string {
+  const counts = new Map<string, number>();
+  for (const d of list) counts.set(d, (counts.get(d) ?? 0) + 1);
+  return [...counts.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([d, n]) => (n > 1 ? `${dateLabel(d)} ×${n}` : dateLabel(d)))
+    .join(", ");
+}
+
+/** 회차 쓰기(충전·회차 기록 취소·회차 정보 초기화) 권한 — 원장 또는 이 중 하나(★29) */
+export const SESSION_WRITE_PERMISSIONS = ["lessons.attendance", "billing.invoices"] as const;
+
+export const SESSION_MESSAGES = {
+  autoLogCancel: "출결 기록에서 생긴 차감입니다. 출결관리나 학생 출결 탭에서 정정해 주세요.",
+  writePermission: "회차는 원장이나 출결·청구서 권한이 있는 직원만 바꿀 수 있습니다.",
+  clearPermission: "남은 회차 정보가 있어 원장이나 출결·청구서 권한이 있는 직원만 초기화할 수 있습니다.",
+  chargeCount: "충전 횟수는 1~999회로 입력해 주세요.",
+  logNotFound: "회차 기록을 찾을 수 없습니다.",
+  notSessionBased: "회차 방식 원생만 충전할 수 있습니다.",
+} as const;
+
+export const SESSION_CHARGE_MAX = 999;
+
+/**
+ * 미등원 날 "그날 수업도 결석으로 기록"(C2-b ★24) 대상 반 — 원생의 지금 반 중
+ * 종강 아님·그 요일 지금 시간표에 수업·그날 휴강 아님·그날 그 반 출결 없음. 입력 순서대로.
+ */
+export function arrivalAbsenceClassTargets<T extends { id: string; ended: boolean; schedule: readonly ScheduleSlotLike[] }>(
+  classes: readonly T[],
+  weekday: number,
+  cancelledIds: ReadonlySet<string>,
+  recordedIds: ReadonlySet<string>,
+): { cls: T; slots: ScheduleSlotLike[] }[] {
+  return classes.flatMap((cls) => {
+    if (cls.ended || cancelledIds.has(cls.id) || recordedIds.has(cls.id)) return [];
+    const slots = slotsOnWeekday(cls.schedule, weekday);
+    return slots.length > 0 ? [{ cls, slots }] : [];
+  });
+}
+
+/** 한 요청에서 미등원과 함께 만드는 반 결석 최대 수(기간 결석 × 반 — 트랜잭션 쓰기 한도) */
+export const ARRIVAL_ABSENCE_CLASS_MAX = 150;
+export const ARRIVAL_ABSENCE_CLASS_MAX_MESSAGE =
+  `함께 기록할 수업 결석이 ${ARRIVAL_ABSENCE_CLASS_MAX}건을 넘습니다. 기간을 나눠 기록해 주세요.`;
+
+/** 미등원 날 반 결석의 기본 사유 — 이전 반 결석 사유 → 그날 미등원 사유 → 기타(A7) */
+export function classAbsenceReason(prevClassReason: unknown, arrivalAbsentReason: unknown): AbsenceReason {
+  if (isAbsenceReason(prevClassReason)) return prevClassReason;
+  if (isAbsenceReason(arrivalAbsentReason)) return arrivalAbsentReason;
+  return "general";
+}
+
+/** 개별 수업 길이(★15·Q7) */
+export const LESSON_DURATION_MIN = 10;
+export const LESSON_DURATION_MAX = 240;
+export const LESSON_DURATION_PRESETS = [30, 35, 40, 45, 50, 55, 60] as const;
+export const LESSON_DURATION_DEFAULT = 50;
+export const LESSON_MEMO_MAX_LENGTH = 200;
+/** 두 번 누름 확인(★17) — 같은 원생·같은 날 이 시간 안에 만든 기록 */
+export const LESSON_RECENT_WINDOW_MS = 10 * 60_000;
+
+export function isLessonDuration(raw: unknown): raw is number {
+  return typeof raw === "number" && Number.isInteger(raw) && raw >= LESSON_DURATION_MIN && raw <= LESSON_DURATION_MAX;
+}
+
+function minutesOfHHmm(hhmm: string): number {
+  const [h, m] = hhmm.split(":").map(Number);
+  return h! * 60 + m!;
+}
+
+/** 끝 시각 "HH:mm"(24:00까지) — 자정을 넘으면 null */
+export function lessonEndTime(startTime: string, durationMinutes: number): string | null {
+  const end = minutesOfHHmm(startTime) + durationMinutes;
+  if (end > 24 * 60) return null;
+  return `${String(Math.floor(end / 60)).padStart(2, "0")}:${String(end % 60).padStart(2, "0")}`;
+}
+
+/** "15:10~16:00" */
+export function lessonTimeLabel(startTime: string, durationMinutes: number): string {
+  return `${startTime}~${lessonEndTime(startTime, durationMinutes) ?? "24:00"}`;
+}
+
+/** 개별 수업 입력 판단 — time·duration = 형식 오류, midnight = 자정 넘음, future_time = 오늘인데 지금보다 늦은 시작 */
+export type LessonInputBlock = "time" | "duration" | "midnight" | "future_time";
+
+export function lessonInputBlock(p: {
+  date: string;
+  today: string;
+  startTime: unknown;
+  durationMinutes: unknown;
+  now?: Date;
+}): LessonInputBlock | null {
+  if (!isHHmm(p.startTime)) return "time";
+  if (!isLessonDuration(p.durationMinutes)) return "duration";
+  if (lessonEndTime(p.startTime, p.durationMinutes) === null) return "midnight";
+  if (p.date === p.today && p.startTime > formatSeoulHHmm(p.now ?? new Date())) return "future_time";
+  return null;
+}
+
+export const LESSON_MESSAGES = {
+  duration: `수업 길이는 ${LESSON_DURATION_MIN}~${LESSON_DURATION_MAX}분으로 입력해 주세요.`,
+  midnight: "수업이 자정을 넘을 수 없습니다.",
+  futureTime: TODAY_FUTURE_TIME_MESSAGE,
+  absentDay: "미등원으로 기록된 날입니다. 등원 기록을 먼저 바꿔 주세요.",
+  recent: "방금 기록한 수업이 있습니다. 한 번 더 기록할까요?",
+  notAssigned: "담당 원생만 수업을 기록할 수 있습니다.",
+  pastPermission: "지난 날짜 수업 기록과 수정은 원장이나 출결 권한이 있는 직원만 할 수 있습니다.",
+  notFound: "수업 기록을 찾을 수 없습니다.",
+  inactive: "재원 중인 원생만 수업을 기록할 수 있습니다.",
+} as const;
+
+/** 같은 원생·같은 날 기록 중 시작 시각이 같거나 10분 안에 만든 기록이 있는지(★17) */
+export function hasRecentLesson(
+  existing: readonly { startTime: string | null; createdAtMs: number | null }[],
+  startTime: string,
+  nowMs: number,
+): boolean {
+  return existing.some(
+    (x) => x.startTime === startTime || (x.createdAtMs !== null && nowMs - x.createdAtMs < LESSON_RECENT_WINDOW_MS),
+  );
+}
+
+/** 개별 수업 알림 문구(★19) */
+export function lessonPushBody(
+  studentName: string,
+  status: "present" | "late",
+  startTime: string,
+  durationMinutes: number,
+  at: Date,
+  lateMinutes?: number | null,
+): string {
+  const verb = status === "late" ? `지각하였습니다${lateMinutes ? `(${lateMinutes}분)` : ""}` : "출석하였습니다";
+  return `${studentName} 학생이 수업에 ${verb}. (${lessonTimeLabel(startTime, durationMinutes)} / 알림 전송 시각 ${formatSeoulHHmm(at)})`;
+}
+
+export function lessonCancelPushBody(
+  studentName: string,
+  status: "present" | "late",
+  startTime: string,
+  durationMinutes: number,
+  at: Date,
+): string {
+  const what = status === "late" ? "수업 지각 기록" : "수업 출석 기록";
+  return `${studentName} 학생의 ${what}(${lessonTimeLabel(startTime, durationMinutes)})이 취소되었습니다. (알림 전송 시각 ${formatSeoulHHmm(at)})`;
+}
+
+/** C2-a 사유 고르는 곳 안내 */
+export const SESSION_REASON_HINT = "질병·학원 사정은 회차를 차감하지 않습니다. 병명 등 자세한 내용은 메모에 적어 주세요.";
+
+/** C2-b 미등원 창 안내(P3) */
+export const ARRIVAL_ABSENCE_SCHEDULE_HINT =
+  "지금 시간표 기준으로 그날 수업이 있는 반에 결석을 기록합니다. 시간표가 바뀌면 그날 출결관리에서 정정해 주세요.";

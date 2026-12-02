@@ -3,7 +3,7 @@
  * cancelClassAttendance·cancelStudentArrival: 권한(원장·출결 직원·그 반/담당 선생님 ✓, 다른 반 선생님·반 관리만 직원·무관 ✗),
  * 오늘만(date 필수), 기록 없음 changed:false, 정정 알림 문구·알림 기록 action·벨, 취소 뒤 다시 기록,
  * 반 출결 있는 날 등원 취소 거부 → 반 취소 → 등원 취소 → 반 출결 "등원 전", 차감 잠금·질병·학원 사정 거부,
- * 기타 미등원(버튼·기간 결석) 취소, 재원 아님·종강으로 바뀐 뒤에도 서버 취소(★8), sessionDeduction 거부(★4),
+ * 기타 미등원(버튼·기간 결석) 취소, 재원 아님·종강으로 바뀐 뒤에도 서버 취소(★8), sessionDeduction 있는 기록 취소(3-C ★4 — 되돌린 뒤 삭제),
  * 하루 10회(반·등원), 알림 기록 응답 action, 등원 취소 뒤 키오스크 재체크인을 확인한다.
  */
 import assert from "node:assert/strict";
@@ -219,12 +219,14 @@ assert.match((await lastBell("s7")).body, /^S7 학생의 곧끝반 수업 출석
 assert.equal((await notifs("s7")).at(-1).senderRole, "owner");
 assert.equal((await cancelArrival("s7")).changed, true);
 
-// --- sessionDeduction이 있으면 거부(★4) ---
+// --- sessionDeduction이 있어도 취소(3-C ★4: 2-J 거부 줄 교체 — 차감을 되돌린 뒤 삭제) ---
+// 여기 표시는 로그가 없는 표시라(★5) 잔여는 바뀌지 않고 표시·기록만 지운다(실제 되돌림은 session-3c 스모크)
 await call("recordStudentArrival", { ...arrival("s8"), status: "present" });
 await call("recordClassAttendance", { ...klass("cA", "s8"), status: "present" });
 await db.doc(`academies/${A}/attendance/${TODAY}_cA_s8`).update({ sessionDeduction: { ledgerId: "l1", at: Timestamp.now() } });
-await assert.rejects(cancelClass("cA", "s8"), /회차 차감이 연결된 기록이라 취소할 수 없습니다/);
-assert.ok(await classDoc("cA", "s8"));
+assert.equal((await cancelClass("cA", "s8")).changed, true);
+assert.equal(await classDoc("cA", "s8"), undefined);
+assert.equal((await db.doc(`academies/${A}/students/s8`).get()).get("sessionBalance"), undefined, "로그 없는 표시 — 잔여 그대로");
 
 // --- 하루 10회: 반 키 ---
 await call("recordStudentArrival", { ...arrival("s10"), status: "present" }); // 등원 키 1회

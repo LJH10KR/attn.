@@ -66,6 +66,9 @@ export {
 export { setClassCancellation } from "./class-cancellations";
 export { updateAttendanceSettings, resendAttendanceNotification } from "./attendance-settings";
 export { getStudentAttendanceHistory } from "./attendance-history";
+// 3-C 개별 수업 기록·회차 쓰기 서버화
+export { recordLessonRecord, updateLessonRecord, cancelLessonRecord } from "./lesson-records";
+export { updateStudentSessions, applyDefaultTuition } from "./student-sessions";
 export {
   addTuitionInvoiceAdjustment,
   applyAbsenceDeduction,

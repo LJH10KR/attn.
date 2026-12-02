@@ -41,6 +41,12 @@ describe("반 출결 조건 — 검사 순서대로 첫 이유", () => {
   it("미등원은 차감 잠금이면 '차감 반영일', 아니면 '미등원'", () => {
     assert.equal(classAttendanceBlock({ ...ok, arrival: { status: "absent", billed: true } }), "billed_absent");
     assert.equal(classAttendanceBlock({ ...ok, arrival: { status: "absent", billed: false } }), "absent_today");
+    assert.equal(classAttendanceBlock({ ...ok, next: "late", arrival: { status: "absent", billed: false } }), "absent_today");
+  });
+  it("3-C ★21 미등원 날 결석은 허용(잠금 날 포함), 등원 전은 결석도 거부", () => {
+    assert.equal(classAttendanceBlock({ ...ok, next: "absent", arrival: { status: "absent", billed: false } }), null);
+    assert.equal(classAttendanceBlock({ ...ok, next: "absent", arrival: { status: "absent", billed: true } }), null);
+    assert.equal(classAttendanceBlock({ ...ok, next: "absent", arrival: null }), "not_arrived");
   });
   it("모든 이유에 화면 이름·서버 문구가 있다", () => {
     for (const b of CLASS_ATTENDANCE_BLOCKS) {

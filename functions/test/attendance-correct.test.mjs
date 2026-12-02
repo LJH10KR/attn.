@@ -21,7 +21,6 @@ import {
   reasonForStatus,
   RECORD_NOT_TODAY_MESSAGE,
   seoulDateTimeMs,
-  SESSION_DEDUCTION_LOCKED_MESSAGE,
   weekdayOfDate,
 } from "../lib/lib/attendance-rules.js";
 
@@ -103,7 +102,8 @@ describe("등원 기록 정정 판단 — 같은 내용 → 차감 잠금 → �
   it("문구", () => {
     assert.equal(
       arrivalCorrectionClassRecordsMessage("2026-11-05", 2, false),
-      "11월 5일에는 수업 출결 기록이 2건 있어 미등원으로 바꿀 수 없습니다. 수업 출결을 먼저 정정해 주세요.",
+      // 3-C ★22: 미등원으로 바꿀 때는 출석·지각만 센다
+      "11월 5일에는 수업 출석·지각 기록이 2건 있어 미등원으로 바꿀 수 없습니다. 수업 출결을 먼저 정정해 주세요.",
     );
     assert.equal(
       arrivalCorrectionClassRecordsMessage("2026-11-05", 1, true),
@@ -112,11 +112,10 @@ describe("등원 기록 정정 판단 — 같은 내용 → 차감 잠금 → �
   });
 });
 
-describe("반 출결 정정 판단 — 회차 차감 → 지우기 → 반 원생 → 등원", () => {
+describe("반 출결 정정 판단 — 지우기 → 반 원생 → 등원(3-C: 회차 차감 거부 없음)", () => {
   const base = {
     next: "present",
     recordExists: false,
-    hasSessionDeduction: false,
     isMember: true,
     arrival: { status: "present", billed: false },
   };
@@ -124,8 +123,9 @@ describe("반 출결 정정 판단 — 회차 차감 → 지우기 → 반 원�
     assert.equal(classCorrectionBlock(base), null);
     assert.equal(classCorrectionBlock({ ...base, next: "absent" }), null);
   });
-  it("회차 차감이 연결된 기록은 지우기 포함 거부", () => {
-    assert.equal(classCorrectionBlock({ ...base, recordExists: true, hasSessionDeduction: true, next: null }), "session_deduction");
+  it("3-C ★4: 회차 차감이 연결된 기록도 고치기·지우기 허용(차감은 같은 트랜잭션에서 되돌림 — 입력에서 빠짐)", () => {
+    assert.equal(classCorrectionBlock({ ...base, recordExists: true, next: null }), null);
+    assert.equal(classCorrectionBlock({ ...base, recordExists: true, next: "absent" }), null);
   });
   it("지우기는 등원 상태·반 원생과 상관없이 통과", () => {
     assert.equal(classCorrectionBlock({ ...base, next: null, recordExists: true, isMember: false, arrival: null }), null);
@@ -134,16 +134,18 @@ describe("반 출결 정정 판단 — 회차 차감 → 지우기 → 반 원�
     assert.equal(classCorrectionBlock({ ...base, isMember: false }), "not_member");
     assert.equal(classCorrectionBlock({ ...base, isMember: false, recordExists: true }), null);
   });
-  it("등원 기록 없음·미등원(잠금 여부 무관) 거부", () => {
+  it("등원 기록 없음 거부, 미등원 날(잠금 여부 무관) 출석·지각 거부 — 3-C ★21 결석은 허용", () => {
     assert.equal(classCorrectionBlock({ ...base, arrival: null }), "not_arrived");
+    assert.equal(classCorrectionBlock({ ...base, next: "absent", arrival: null }), "not_arrived");
     assert.equal(classCorrectionBlock({ ...base, arrival: { status: "absent", billed: false } }), "absent_day");
-    assert.equal(classCorrectionBlock({ ...base, arrival: { status: "absent", billed: true } }), "absent_day");
+    assert.equal(classCorrectionBlock({ ...base, next: "late", arrival: { status: "absent", billed: true } }), "absent_day");
+    assert.equal(classCorrectionBlock({ ...base, next: "absent", arrival: { status: "absent", billed: false } }), null);
+    assert.equal(classCorrectionBlock({ ...base, next: "absent", arrival: { status: "absent", billed: true } }), null);
   });
   it("재원·종강·그날 수업은 보지 않음(입력에 없음)", () => {
-    assert.deepEqual(Object.keys(base).sort(), ["arrival", "hasSessionDeduction", "isMember", "next", "recordExists"]);
+    assert.deepEqual(Object.keys(base).sort(), ["arrival", "isMember", "next", "recordExists"]);
   });
   it("문구", () => {
-    assert.equal(classCorrectionBlockMessage("session_deduction", "2026-11-05"), SESSION_DEDUCTION_LOCKED_MESSAGE);
     assert.equal(
       classCorrectionBlockMessage("not_member", "2026-11-05"),
       "이 반 원생이 아니어서 11월 5일 수업 출결을 새로 기록할 수 없습니다.",
@@ -166,7 +168,6 @@ describe("고정 문구", () => {
     assert.equal(CORRECTION_PERMISSION_MESSAGE, "지난 날짜 출결은 원장이나 출결 권한이 있는 직원만 정정할 수 있습니다.");
     assert.equal(RECORD_NOT_TODAY_MESSAGE, "오늘 기록만 처리할 수 있습니다. 화면을 새로고침해 주세요.");
     assert.equal(REASON_NOT_ABSENT_MESSAGE, "사유는 미등원·결석 기록에만 고를 수 있습니다.");
-    assert.equal(SESSION_DEDUCTION_LOCKED_MESSAGE, "회차 차감이 연결된 기록이라 정정할 수 없습니다.");
     assert.equal(ATTENDANCE_BATCH_MAX, 50);
     assert.match(BATCH_MODE_MISMATCH_MESSAGE, /새로고침/);
   });

@@ -3,6 +3,7 @@ import { classStatusOf, type ClassStatus } from "@/lib/academy/attendance-rules"
 import {
   academyClassAttendancePath,
   academyClassCancellationsPath,
+  academyLessonRecordsPath,
   academyStudentAttendanceRecordsPath,
   isAbsenceReason,
   type AbsenceReason,
@@ -46,6 +47,24 @@ export type StudentClassAttendanceRow = {
   /** 3-A 수업 결석 사유·코멘트·정정 표시 */
   reason: AbsenceReason | null;
   comment: string;
+  corrected: boolean;
+  /** 3-C 이 기록으로 회차 1회를 차감함 */
+  hasSessionDeduction: boolean;
+  /** 3-C 미등원에 딸린 결석 — 미등원을 지우면 함께 지워짐 */
+  withArrival: boolean;
+};
+
+/** 3-C 개별 수업 한 건(`lessonRecords`, `studentId ==` + 날짜 범위 — 색인 studentId ASC·date DESC) */
+export type StudentLessonRow = {
+  id: string;
+  date: string;
+  startTime: string;
+  durationMinutes: number;
+  status: "present" | "late";
+  lateMinutes: number | null;
+  memo: string;
+  billing: "session" | "extra";
+  hasSessionDeduction: boolean;
   corrected: boolean;
 };
 
@@ -142,7 +161,48 @@ export async function loadStudentClassAttendance(
         reason: isAbsenceReason(x.reason) ? x.reason : null,
         comment: typeof x.comment === "string" ? x.comment : "",
         corrected: x.correctedAt != null,
+        hasSessionDeduction: x.sessionDeduction != null,
+        withArrival: x.status === "absent" && x.withArrival === true,
       };
     })
     .sort((a, b) => b.date.localeCompare(a.date) || a.className.localeCompare(b.className, "ko"));
+}
+
+/**
+ * 3-C 개별 수업, 최근 날짜부터(같은 날은 시작 시각순) — 읽기 권한: 출결·청구서 권한 또는 담당 선생님(규칙, `studentId ==` 조건 필수).
+ * 색인: lessonRecords COLLECTION (studentId ASC, date DESC) — `firestore.indexes.json`.
+ */
+export async function loadStudentLessons(
+  academyId: string,
+  studentId: string,
+  range: { from: string; to: string },
+): Promise<StudentLessonRow[]> {
+  const snap = await getDocs(
+    query(
+      collection(getFirebaseDb(), academyLessonRecordsPath(academyId)),
+      where("studentId", "==", studentId),
+      where("date", ">=", range.from),
+      where("date", "<=", range.to),
+      orderBy("date", "desc"),
+    ),
+  );
+  return snap.docs
+    .flatMap((d) => {
+      const x = d.data();
+      if (typeof x.date !== "string" || typeof x.startTime !== "string" || typeof x.durationMinutes !== "number") return [];
+      const status: "present" | "late" = x.status === "late" ? "late" : "present";
+      return [{
+        id: d.id,
+        date: x.date,
+        startTime: x.startTime,
+        durationMinutes: x.durationMinutes,
+        status,
+        lateMinutes: status === "late" && typeof x.lateMinutes === "number" ? x.lateMinutes : null,
+        memo: typeof x.memo === "string" ? x.memo : "",
+        billing: x.billing === "extra" ? ("extra" as const) : ("session" as const),
+        hasSessionDeduction: x.sessionDeduction != null,
+        corrected: x.correctedAt != null,
+      }];
+    })
+    .sort((a, b) => b.date.localeCompare(a.date) || a.startTime.localeCompare(b.startTime));
 }

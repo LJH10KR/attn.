@@ -36,6 +36,7 @@ function fmt(ms: number | null): string {
 function badgeClass(r: AttendanceLogItem): string {
   if (r.action === "cancel") return "bg-neutral-500/15 text-neutral-700";
   if (r.context === "departure") return "bg-sky-500/15 text-sky-900";
+  if (r.context === "lesson") return r.kind === "late" ? "bg-violet-500/15 text-violet-900" : "bg-violet-500/10 text-violet-800";
   if (r.context === "class") {
     if (r.kind === "late") return "bg-violet-500/15 text-violet-900";
     return r.kind === "absent" ? "bg-orange-500/15 text-orange-900" : "bg-sky-500/15 text-sky-900";

@@ -88,6 +88,9 @@ export type AttendanceActionResult = {
   minutesOnly?: boolean;
   lateMinutes?: number | null;
   notification?: AttendanceNotifyResult;
+  /** 3-C C2-b 미등원과 함께 만든 반 결석 수 / P1·★23 함께 지운 딸린 결석 수(0이면 없음) */
+  classAbsences?: number;
+  removedClassAbsences?: number;
 };
 
 /**
@@ -105,6 +108,15 @@ function withEuro(word: string): string {
   if (last < 0xac00 || last > 0xd7a3) return "(으)로";
   const jong = (last - 0xac00) % 28;
   return jong === 0 || jong === 8 ? "로" : "으로";
+}
+
+/** 3-C 딸린 결석 결과 문구(없으면 빈 문자열) — 미등원과 함께 기록한 수업 결석·등원으로 바꾸며 지운 수업 결석 */
+export function linkedAbsenceNote(result: { classAbsences?: number; removedClassAbsences?: number } | null | undefined): string {
+  const made = result?.classAbsences ?? 0;
+  const removed = result?.removedClassAbsences ?? 0;
+  return `${made > 0 ? ` 그날 수업 ${made}개도 결석으로 기록했습니다.` : ""}${
+    removed > 0 ? ` 함께 기록했던 수업 결석 ${removed}개는 지웠습니다.` : ""
+  }`;
 }
 
 /** `cancelClassAttendance`·`cancelStudentArrival` 응답(2-J) */

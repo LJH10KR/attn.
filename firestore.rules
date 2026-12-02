@@ -116,27 +116,19 @@ service cloud.firestore {
     }
 
     /**
-     * 원생 관리·수납 권한 직원의 학생 문서 수정 — 원비·회차 필드만(원생 정보는 `saveStudent` 서버 함수만).
-     * TODO(4단계 청구서): 원비·회차 값 자체는 검증하지 않음(sessionBalance 등 임의 값 가능) —
-     * 청구서·회차제 통합으로 이 필드들이 서버 전용이 되면 이 분기를 제거할 것.
+     * 원생 관리·수납 권한 직원의 학생 문서 수정 — 원비 필드만(원생 정보는 `saveStudent` 서버 함수만).
+     * 3-C: 잔여 회차(`sessionBalance`)·초과 수업 날짜(`extraSessionDates`)·납부 안내 보냄 표시
+     * (`sentSessionPaymentReminder`)는 서버만 쓴다(자동 차감·충전·`updateStudentSessions`).
+     * TODO(4단계 청구서): 원비 금액·유형 값 자체는 검증하지 않음 —
+     * 청구서 통합으로 이 필드들이 서버 전용이 되면 이 분기를 제거할 것.
      */
     function studentBillingFieldsOnly() {
       return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
         'tuitionType', 'tuitionDueDayOfMonth', 'tuitionAmount', 'sentTuitionReminders',
-        'weeklySessionCount', 'pricePerSession', 'sessionBalance', 'extraSessionDates',
-        'sentSessionPaymentReminder', 'tuitionReminderConfirmedAt', 'tuitionReminderConfirmedByUid',
+        'weeklySessionCount', 'pricePerSession',
+        'tuitionReminderConfirmedAt', 'tuitionReminderConfirmedByUid',
         'absenceDeductionPerDay', 'updatedAt'
       ]);
-    }
-
-    /**
-     * 원생 관리·출결·수납 권한 직원 — 수업 완료 기록 시 잔여 회차 차감 필드만.
-     * TODO(3단계 출결): sessionBalance를 아무 값으로나 바꿀 수 있음(1회 차감인지 검증 안 함) —
-     * 출석·지각 처리 시 서버가 자동 차감하는 구조로 바뀌면 이 분기를 제거할 것.
-     */
-    function studentSessionFieldsOnly() {
-      return request.resource.data.diff(resource.data).affectedKeys()
-        .hasOnly(['sessionBalance', 'extraSessionDates', 'updatedAt']);
     }
 
     match /users/{userId} {
@@ -409,6 +401,18 @@ service cloud.firestore {
         allow write: if false;
       }
 
+      /**
+       * 개별 수업 기록(3-C, 반 없이 원생 × 수업 한 번) — 쓰기는 Functions(`recordLessonRecord` 등)만.
+       * 읽기는 반 출결과 같은 출결·청구서 권한, 그리고 담당 선생님(학생 `teacherUids`) — 선생님은 `studentId ==` 조건 목록 조회로 읽는다.
+       */
+      match /lessonRecords/{lessonId} {
+        allow read: if isAdmin()
+          || hasAnyPermission(academyId, ['lessons.attendance', 'billing.invoices'])
+          || (isAcademyTeacherActive(academyId)
+              && uidListHasMe(get(/databases/$(database)/documents/academies/$(academyId)/students/$(resource.data.studentId)).data.teacherUids));
+        allow write: if false;
+      }
+
       match /students/{studentId} {
         /**
          * 원생을 다루는 메뉴(원생·학부모·반·출결·수납)는 모두 학생 목록을 읽는다.
@@ -426,11 +430,9 @@ service cloud.firestore {
         /** 생성·원생 정보 수정은 서버(`saveStudent`)만 — 파생 필드(parentUids 등)를 클라이언트가 못 바꾸게 */
         allow create: if false;
 
-        /** 원비·회차 필드(4단계까지 기존 화면)와 학부모 납부 안내 확인 표시만 클라이언트 수정 */
+        /** 원비 필드(4단계까지 기존 화면)와 학부모 납부 안내 확인 표시만 클라이언트 수정 — 회차 필드는 서버만(3-C) */
         allow update: if (hasAnyPermission(academyId, ['operations.students', 'billing.invoices'])
             && studentBillingFieldsOnly())
-          || (hasAnyPermission(academyId, ['operations.students', 'lessons.attendance', 'billing.invoices'])
-            && studentSessionFieldsOnly())
           || (isAcademyParentActive(academyId)
               && uidListHasMe(resource.data.parentUids)
               && parentStudentUpdateFieldsOk());
@@ -465,16 +467,15 @@ service cloud.firestore {
           allow write: if false;
         }
 
-        /** 수업 완료 기록 로그 — 출결 권한·활성 선생님이 생성, 삭제는 오너만 */
+        /**
+         * 회차 기록(3-C) — 자동 차감(반 출결·개별 수업)·충전·옛 수동 기록. 쓰기는 서버만
+         * (출결 함수가 기록과 같은 트랜잭션에서, 충전·취소는 `updateStudentSessions`).
+         */
         match /sessionLogs/{logId} {
           allow read: if isAdmin()
             || hasAnyPermission(academyId, ['lessons.attendance', 'billing.invoices'])
             || isAcademyTeacherActive(academyId);
-          allow create: if isAdmin()
-            || hasPermission(academyId, 'lessons.attendance')
-            || isAcademyTeacherActive(academyId);
-          allow update, delete: if isAdmin()
-            || isAcademyOwner(academyId);
+          allow write: if false;
         }
       }
 

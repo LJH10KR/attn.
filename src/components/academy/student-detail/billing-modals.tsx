@@ -1,32 +1,20 @@
 "use client";
 
 import { FirebaseError } from "firebase/app";
-import {
-  arrayUnion,
-  collection,
-  deleteField,
-  doc,
-  getDoc,
-  increment,
-  runTransaction,
-  serverTimestamp,
-  updateDoc,
-} from "firebase/firestore";
+import { deleteField, doc, getDoc, serverTimestamp, updateDoc } from "firebase/firestore";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { StudentTuitionTarget } from "@/lib/academy/student-row";
-import {
-  academySessionTuitionSettingsPath,
-  academyStudentSessionLogsPath,
-  type TuitionType,
-} from "@/lib/firebase/attn-schema";
-import { getFirebaseAuth, getFirebaseDb } from "@/lib/firebase/client-app";
+import { academySessionTuitionSettingsPath, type TuitionType } from "@/lib/firebase/attn-schema";
+import { getFirebaseDb } from "@/lib/firebase/client-app";
+import { callStudentSessions } from "@/lib/academy/use-lesson-actions";
 import { useBodyScrollLock } from "@/lib/ui/use-body-scroll-lock";
 
 /**
- * 학생 원비·회차 모달(원비 설정·충전·수업 완료 확인)과 그 쓰기 — 예전 원생 패널에서 옮김(2-E).
- * 원비·회차 필드는 4단계까지 클라이언트가 규칙 허용 범위에서 직접 쓴다(D11).
- * 노출 권한은 `studentAccess`(원비 설정·충전 = tuitionEdit, 수업 완료 = sessionComplete).
+ * 학생 원비·회차 모달(원비 설정·충전 확인)과 그 쓰기 — 예전 원생 패널에서 옮김(2-E).
+ * 원비 필드는 4단계까지 클라이언트가 규칙 허용 범위에서 직접 쓴다(D11).
+ * 3-C: 회차 필드(잔여·초과 날짜)와 회차 기록은 서버 함수만 쓴다 — 충전·[초기화]는 `updateStudentSessions`,
+ * 수업 완료는 개별 수업 기록(`LessonRecordDialog`)으로 대체. 노출 권한은 `studentAccess`(원비 설정 = tuitionEdit, 충전 = sessionWrite).
  */
 
 const glassCard = "glass-card";
@@ -39,50 +27,6 @@ function fsErr(err: unknown): string {
     return err.message || "요청에 실패했습니다.";
   }
   return err instanceof Error && err.message ? err.message : "요청에 실패했습니다.";
-}
-
-/** 수업 완료 — 잔여 회차 1 차감 + sessionLogs 기록(잔여 0 이하면 초과 수업 날짜 추가) */
-export async function recordStudentSessionComplete(academyId: string, studentId: string): Promise<void> {
-  const uid = getFirebaseAuth().currentUser?.uid;
-  if (!uid) throw new Error("로그인 상태를 확인해 주세요.");
-  const db = getFirebaseDb();
-  await runTransaction(db, async (txn) => {
-    const studentRef = doc(db, "academies", academyId, "students", studentId);
-    const snap = await txn.get(studentRef);
-    if (!snap.exists()) throw new Error("학생 정보를 찾을 수 없습니다.");
-    const data = snap.data();
-    const currentBalance = typeof data.sessionBalance === "number" ? data.sessionBalance : 0;
-    const wasExtra = currentBalance <= 0;
-    const logRef = doc(collection(db, academyStudentSessionLogsPath(academyId, studentId)));
-    txn.set(logRef, { recordedAt: serverTimestamp(), recordedByUid: uid, wasExtra });
-    const updates: Record<string, unknown> = {
-      sessionBalance: currentBalance - 1,
-      updatedAt: serverTimestamp(),
-    };
-    if (wasExtra) {
-      const todayKST = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Seoul" });
-      updates.extraSessionDates = arrayUnion(todayKST);
-    }
-    txn.update(studentRef, updates);
-  });
-}
-
-/** 회차 충전 — 부채가 다 갚아지면 초과 수업 기록 초기화, 납부 안내 상태 초기화 */
-export async function chargeStudentSessions(
-  academyId: string,
-  student: StudentTuitionTarget,
-  n: number,
-): Promise<void> {
-  const newBalance = (student.sessionBalance ?? 0) + n;
-  await updateDoc(doc(getFirebaseDb(), "academies", academyId, "students", student.id), {
-    sessionBalance: increment(n),
-    // 충전 후에도 잔여가 0 미만이면(부채가 다 안 갚아졌으면) 초과 수업 기록을 유지
-    ...(newBalance >= 0 ? { extraSessionDates: deleteField() } : {}),
-    sentSessionPaymentReminder: deleteField(),
-    tuitionReminderConfirmedAt: deleteField(),
-    tuitionReminderConfirmedByUid: deleteField(),
-    updatedAt: serverTimestamp(),
-  });
 }
 
 export function TuitionSettingModal({
@@ -244,26 +188,15 @@ export function TuitionSettingModal({
   const onClear = async () => {
     setBusy(true);
     setError(null);
-    try {
-      const db = getFirebaseDb();
-      await updateDoc(doc(db, "academies", academyId, "students", student.id), {
-        tuitionType: deleteField(),
-        tuitionDueDayOfMonth: deleteField(),
-        tuitionAmount: deleteField(),
-        sentTuitionReminders: deleteField(),
-        weeklySessionCount: deleteField(),
-        pricePerSession: deleteField(),
-        sessionBalance: deleteField(),
-        extraSessionDates: deleteField(),
-        updatedAt: serverTimestamp(),
-      });
-      onSaved();
-      onClose();
-    } catch (e) {
-      setError(fsErr(e));
-    } finally {
-      setBusy(false);
+    // 3-C: 원비·회차 필드를 함께 지우므로 서버 함수(회차 정보가 있으면 원장·출결·청구서 권한만)
+    const res = await callStudentSessions(academyId, student.id, "clear_tuition");
+    setBusy(false);
+    if (!res.ok) {
+      setError(res.message);
+      return;
     }
+    onSaved();
+    onClose();
   };
 
   const typeOptions: { value: TuitionType | null; label: string }[] = [
@@ -451,94 +384,6 @@ export function TuitionSettingModal({
               {busy ? "저장 중…" : "저장"}
             </button>
           </div>
-        </div>
-      </div>
-    </div>,
-    document.body,
-  );
-}
-
-export function SessionCompleteConfirmModal({
-  student,
-  onConfirm,
-  onCancel,
-  busy,
-}: {
-  student: StudentTuitionTarget;
-  onConfirm: () => void;
-  onCancel: () => void;
-  busy: boolean;
-}) {
-  useBodyScrollLock(true);
-  const cancelRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    cancelRef.current?.focus();
-  }, []);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !busy) onCancel();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [busy, onCancel]);
-
-  const currentBalance = student.sessionBalance ?? 0;
-  const afterBalance = currentBalance - 1;
-  const isExtra = currentBalance <= 0;
-
-  return createPortal(
-    <div
-      className="fixed inset-0 z-[210] flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
-      role="presentation"
-      onClick={() => { if (!busy) onCancel(); }}
-    >
-      <div
-        role="dialog"
-        aria-modal="true"
-        className={`${glassCard} w-full max-w-sm p-6 shadow-2xl`}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <h2 className="text-base font-semibold text-foreground">수업 완료 기록</h2>
-        <p className="mt-1 text-xs text-neutral-600">
-          대상: <span className="font-medium text-foreground">{student.name}</span>
-        </p>
-        <div className="mt-4 rounded-2xl bg-white/50 dark:bg-white/[0.06] px-4 py-3 space-y-1.5">
-          <div className="flex justify-between text-sm">
-            <span className="text-neutral-600">현재 잔여 횟수</span>
-            <span className={`font-medium ${currentBalance <= 0 ? "text-red-600" : "text-foreground"}`}>
-              {currentBalance}회
-            </span>
-          </div>
-          <div className="flex justify-between text-sm">
-            <span className="text-neutral-600">수업 완료 후</span>
-            <span className={`font-semibold ${afterBalance < 0 ? "text-red-600" : "text-foreground"}`}>
-              {afterBalance}회
-            </span>
-          </div>
-        </div>
-        {isExtra ? (
-          <p className="mt-3 rounded-xl bg-red-50 px-3 py-2 text-[11px] text-red-700">
-            잔여 횟수가 부족합니다. 오늘 수업은 <span className="font-semibold">초과 수업</span>으로 기록되며 다음 납부 안내에 포함됩니다.
-          </p>
-        ) : null}
-        <div className="mt-5 flex justify-end gap-2">
-          <button
-            ref={cancelRef}
-            type="button"
-            disabled={busy}
-            className="rounded-2xl border border-neutral-300/80 bg-white/80 px-4 py-2.5 text-sm font-medium text-neutral-800 disabled:opacity-50"
-            onClick={onCancel}
-          >
-            취소
-          </button>
-          <button
-            type="button"
-            disabled={busy}
-            className="rounded-2xl bg-[#222] dark:bg-neutral-100 px-4 py-2.5 text-sm font-medium text-white dark:text-neutral-950 disabled:opacity-50"
-            onClick={onConfirm}
-          >
-            {busy ? "기록 중…" : "수업 완료"}
-          </button>
         </div>
       </div>
     </div>,

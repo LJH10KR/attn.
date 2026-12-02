@@ -10,9 +10,9 @@ import {
 } from "./attendance-send-core";
 import {
   billedLockError,
-  classAttendanceOnDatesQuery,
   DEPARTURE_FIELDS_DELETE,
   isBilledRecord as isBilled,
+  parseClassAbsencesFlag,
 } from "./attendance";
 import { departureLockPastMessage } from "./lib/attendance-rules";
 import {
@@ -21,6 +21,16 @@ import {
   studentNameOf,
   writeCorrectionTx,
 } from "./lib/attendance-corrections";
+import {
+  createLinkedAbsencesTx,
+  deleteLinkedAbsencesTx,
+  linkedCounts,
+  readAbsenceTargetsTx,
+  readDayClassDocsTx,
+  relabelLinkedAbsencesTx,
+  splitLinked,
+} from "./attendance-linked";
+import { readLedgerLogs, SessionLedgerTx } from "./lib/session-ledger";
 
 /**
  * 등원 기록(2-I) — `academies/{academyId}/students/{studentId}/attendanceRecords/{YYYY-MM-DD}`,
@@ -83,22 +93,6 @@ function isAbsenceReason(raw: unknown): raw is AbsenceReason {
 function formatDateLabel(dateStr: string): string {
   const [, m, d] = dateStr.split("-").map(Number);
   return `${m}월 ${d}일`;
-}
-
-/** 그 날짜들 중 반 출결이 있는 날짜(정렬) — `in`은 30개까지라 나눠 조회 */
-async function classAttendanceDatesTx(
-  tx: FirebaseFirestore.Transaction,
-  db: admin.firestore.Firestore,
-  academyId: string,
-  studentId: string,
-  dates: readonly string[],
-): Promise<string[]> {
-  const found = new Set<string>();
-  for (let i = 0; i < dates.length; i += 30) {
-    const snap = await tx.get(classAttendanceOnDatesQuery(db, academyId, studentId, dates.slice(i, i + 30)));
-    snap.docs.forEach((d) => found.add(d.get("date") as string));
-  }
-  return [...found].sort();
 }
 
 /** 학원 화면의 작업 주체 → 기록자 역할(권한을 위임받은 직원은 teacher) */
@@ -164,6 +158,8 @@ export const recordStudentAbsences = onCall(async (request) => {
   const note = typeof noteRaw === "string" ? noteRaw.trim().slice(0, MAX_NOTE_LENGTH) : "";
   const notifyParent = request.data?.notifyParent === true;
   const dates = parseAbsenceDates(request.data?.dates);
+  // 3-C C2-b "그날 수업도 결석으로 기록"(없으면 false — 옛 앱 그대로)
+  const classAbsences = parseClassAbsencesFlag(request.data?.classAbsences);
 
   const db = admin.firestore();
   const actor = await assertPermission(db, academyId, uid, token, "lessons.attendance");
@@ -178,9 +174,12 @@ export const recordStudentAbsences = onCall(async (request) => {
   const today = seoulDateString();
   const by = dates.some((d) => d < today) ? await correctionActorOutsideTx(db, academyId, actor) : null;
   const studentName = studentNameOf(studentSnap.data());
+  const studentRef = db.doc(`academies/${academyId}/students/${studentId}`);
 
-  await db.runTransaction(async (tx) => {
-    const snaps = await tx.getAll(...refs);
+  const createdClassAbsences = await db.runTransaction(async (tx) => {
+    const [studentTxSnap, ...snaps] = await tx.getAll(studentRef, ...refs);
+    if (!studentTxSnap!.exists) throw new HttpsError("not-found", "학생을 찾을 수 없습니다.");
+    const studentData = studentTxSnap!.data()!;
     const billed = snaps.filter((s) => isBilled(s.data()));
     if (billed.length > 0) {
       throw billedLockError(
@@ -188,12 +187,13 @@ export const recordStudentAbsences = onCall(async (request) => {
         billed[0]!.get("billedInvoicePeriod") as string,
       );
     }
-    // 그날 반 출결이 있으면 미등원으로 바꾸지 않는다(등원 → 미등원은 반 출결 0건일 때만, 2-I ★7)
-    const classDates = await classAttendanceDatesTx(tx, db, academyId, studentId, dates);
+    // 그날 반 출석·지각이 있으면 미등원으로 바꾸지 않는다(2-I ★7 → 3-C ★22: 결석만 있으면 허용)
+    const dayDocs = await readDayClassDocsTx(tx, db, academyId, studentId, dates);
+    const classDates = [...new Set(dayDocs.filter((d) => d.status !== "absent").map((d) => d.date))].sort();
     if (classDates.length > 0) {
       throw new HttpsError(
         "failed-precondition",
-        `${classDates.map(formatDateLabel).join(", ")}에는 수업 출결 기록이 있어 결석으로 기록할 수 없습니다.`,
+        `${classDates.map(formatDateLabel).join(", ")}에는 수업 출석·지각 기록이 있어 결석으로 기록할 수 없습니다.`,
       );
     }
     // 3-B ★5(H3): 하원 기록이 있는 날은 미등원으로 바꾸지 않는다
@@ -203,6 +203,27 @@ export const recordStudentAbsences = onCall(async (request) => {
         "failed-precondition",
         `${departedDates.map(formatDateLabel).join(", ")}에는 하원 기록이 있어 결석으로 기록할 수 없습니다. 하원 기록을 먼저 정정해 주세요.`,
       );
+    }
+    // 3-C ★23 이미 미등원인 날의 딸린 결석은 새 사유를 따라감, C2-b 수업 있는 반에 결석(앞으로의 날짜 포함 — Q3)
+    const absentDates = new Set(snaps.filter((s) => s.exists && s.get("status") === "absent").map((s) => s.id));
+    const relabel = splitLinked(dayDocs).linked.filter((d) => absentDates.has(d.date));
+    const targets = classAbsences ? await readAbsenceTargetsTx(tx, db, academyId, studentData, dates, dayDocs) : [];
+    const logs = await readLedgerLogs(tx, db, academyId, studentId, relabel.map((d) => d.ledgerId));
+    let created = 0;
+    if (relabel.length > 0 || targets.length > 0) {
+      const ledger = new SessionLedgerTx(db, tx, academyId, studentId, studentData, {
+        uid: sender.actorUid, role: sender.role, via: "absence_period",
+      });
+      const correction = by ? { by, via: "student_detail" as const, studentName, today } : null;
+      relabelLinkedAbsencesTx(tx, db, ledger, {
+        academyId, studentId, studentData, docs: relabel, logs, reason, correction,
+      });
+      created = createLinkedAbsencesTx(tx, db, ledger, {
+        academyId, studentId, studentData, targets, reason,
+        writer: { uid: sender.actorUid, role: sender.role, source: sender.source },
+        correction,
+      });
+      ledger.commit();
     }
     snaps.forEach((snap, i) => {
       const prev = snap.exists ? snap.data() ?? {} : {};
@@ -242,12 +263,13 @@ export const recordStudentAbsences = onCall(async (request) => {
         { merge: true },
       );
     });
+    return created;
   });
 
   const studentData = studentSnap.data() as Record<string, unknown>;
-  // 퇴원·휴원·미등록은 기록만 남기고 알림은 보내지 않는다
+  // 퇴원·휴원·미등록은 기록만 남기고 알림은 보내지 않는다(C2-b 반 결석 알림은 언제나 없음)
   if (!notifyParent || !isActiveStudent(studentData)) {
-    return { ok: true as const, recordedCount: dates.length, notification: null };
+    return { ok: true as const, recordedCount: dates.length, ...linkedCounts(createdClassAbsences, 0), notification: null };
   }
 
   const dateLabel =
@@ -271,12 +293,13 @@ export const recordStudentAbsences = onCall(async (request) => {
       date: dates[0]!,
       origin: "absence_period",
     });
-    return { ok: true as const, recordedCount: dates.length, notification: result };
+    return { ok: true as const, recordedCount: dates.length, ...linkedCounts(createdClassAbsences, 0), notification: result };
   } catch (e) {
     logger.error("recordStudentAbsences: notification failed", { academyId, studentId, e });
     return {
       ok: true as const,
       recordedCount: dates.length,
+      ...linkedCounts(createdClassAbsences, 0),
       notification: { ok: false as const, sent: 0, reason: "failed" as const },
     };
   }
@@ -316,15 +339,30 @@ export const deleteStudentAttendanceRecord = onCall(async (request) => {
       throw new HttpsError("failed-precondition", departureLockPastMessage(date, true));
     }
     // 반 출결이 남아 있는 날의 등원 기록을 지우면 "등원 없이 출석"이 된다(2-I ★7)
-    if ((await classAttendanceDatesTx(tx, db, academyId, studentId, [date])).length > 0) {
+    // 3-C ★23: 미등원에 딸린 결석은 함께 지우고 회차를 되돌림 — 딸리지 않은 기록만 막는다
+    const dayDocs = await readDayClassDocsTx(tx, db, academyId, studentId, [date]);
+    const { linked, others } = snap.get("status") === "absent" ? splitLinked(dayDocs) : { linked: [], others: dayDocs };
+    if (others.length > 0) {
       throw new HttpsError(
         "failed-precondition",
         `${formatDateLabel(date)}에는 수업 출결 기록이 있어 등원 기록을 삭제할 수 없습니다.`,
       );
     }
+    const studentName = studentNameOf(studentSnap?.data());
+    if (linked.length > 0 && studentSnap?.exists) {
+      const logs = await readLedgerLogs(tx, db, academyId, studentId, linked.map((d) => d.ledgerId));
+      const ledger = new SessionLedgerTx(db, tx, academyId, studentId, studentSnap.data(), {
+        uid: actor.uid, role: actor.kind === "owner" ? "owner" : "teacher", via: "student_detail",
+      });
+      deleteLinkedAbsencesTx(tx, db, ledger, {
+        academyId, studentId, docs: linked, logs,
+        correction: { by, via: "student_detail", studentName, today: seoulDateString(), allDates: true },
+      });
+      ledger.commit();
+    }
     tx.delete(ref);
     writeCorrectionTx(tx, db, {
-      academyId, date, studentId, studentName: studentNameOf(studentSnap?.data()), classId: null, className: null,
+      academyId, date, studentId, studentName, classId: null, className: null,
       layer: "arrival", action: "delete", before: arrivalStateOf(snap.data()), after: null, via: "student_detail", by,
     });
   });

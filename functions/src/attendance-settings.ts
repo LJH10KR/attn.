@@ -22,6 +22,8 @@ import {
   departureCancelPushBody,
   departurePushBody,
   isNotifyEnabled,
+  lessonCancelPushBody,
+  lessonPushBody,
   RESEND_MESSAGES,
   resendBody,
   resendStateMatches,
@@ -98,24 +100,36 @@ export const resendAttendanceNotification = onCall(async (request) => {
   }
 
   const context: AttendanceNotifyContextName =
-    item.context === "class" ? "class" : item.context === "departure" ? "departure" : "arrival";
+    item.context === "class"
+      ? "class"
+      : item.context === "departure"
+        ? "departure"
+        : item.context === "lesson"
+          ? "lesson"
+          : "arrival";
   const kind: AttendanceNotifyKind =
     item.kind === "absent" ? "absent" : item.kind === "late" ? "late" : item.kind === "left" ? "left" : "present";
   const action = item.action === "cancel" ? ("cancel" as const) : ("record" as const);
   const studentId = str(item.studentId);
   const classId = str(item.classId);
-  if (!studentId || (context === "class" && !classId)) throw new HttpsError("not-found", RESEND_MESSAGES.notFound);
+  const lessonRecordId = str(item.lessonRecordId);
+  if (!studentId || (context === "class" && !classId) || (context === "lesson" && !lessonRecordId)) {
+    throw new HttpsError("not-found", RESEND_MESSAGES.notFound);
+  }
 
   const settings = await loadNotifySettings(db, academyId);
   if (!isNotifyEnabled(settings, { context, kind, action })) {
     throw new HttpsError("failed-precondition", RESEND_MESSAGES.muted);
   }
 
-  const [studentSnap, arrivalSnap, classSnap] = await Promise.all([
+  const [studentSnap, arrivalSnap, classSnap, lessonSnap] = await Promise.all([
     db.doc(`academies/${academyId}/students/${studentId}`).get(),
     arrivalRecordRef(db, academyId, studentId, today).get(),
     context === "class"
       ? classAttendanceCol(db, academyId).doc(classAttendanceDocId(today, classId!, studentId)).get()
+      : Promise.resolve(null),
+    context === "lesson"
+      ? db.doc(`academies/${academyId}/lessonRecords/${lessonRecordId}`).get()
       : Promise.resolve(null),
   ]);
   if (!studentSnap.exists) throw new HttpsError("not-found", "학생을 찾을 수 없습니다.");
@@ -127,9 +141,12 @@ export const resendAttendanceNotification = onCall(async (request) => {
     }
     : null;
   const classStatus = classSnap?.exists ? classStatusOf(classSnap.get("status")) : null;
+  const lessonStatus = lessonSnap?.exists && lessonSnap.get("studentId") === studentId
+    ? (lessonSnap.get("status") === "late" ? "late" : "present")
+    : null;
   const matches = resendStateMatches(
     { context, kind, action, reason: str(item.reason), origin: str(item.origin) },
-    { arrival, classStatus },
+    { arrival, classStatus, lessonStatus },
   );
   if (!matches) throw new HttpsError("failed-precondition", RESEND_MESSAGES.stateChanged);
 
@@ -138,11 +155,22 @@ export const resendAttendanceNotification = onCall(async (request) => {
   const className = str(classSnap?.get("className")) ?? str(item.className) ?? "반";
   const lateMinutes = classStatus === "late" && typeof classSnap?.get("lateMinutes") === "number"
     ? (classSnap.get("lateMinutes") as number)
-    : null;
+    : lessonStatus === "late" && typeof lessonSnap?.get("lateMinutes") === "number"
+      ? (lessonSnap.get("lateMinutes") as number)
+      : null;
+  // 3-C 개별 수업 — 기록이 남아 있으면 지금 시각·길이, 취소 알림이면 알림 기록에 남은 값
+  const lessonStart = str(lessonSnap?.get("startTime")) ?? str(item.startTime) ?? "00:00";
+  const lessonDurationRaw = lessonSnap?.exists ? lessonSnap.get("durationMinutes") : item.durationMinutes;
+  const lessonDuration = typeof lessonDurationRaw === "number" ? lessonDurationRaw : 0;
   const now = new Date();
   let body: string;
   if (item.origin === "absence_period" && typeof item.body === "string" && item.body) {
     body = item.body;
+  } else if (context === "lesson") {
+    const status = kind === "late" ? "late" : "present";
+    body = action === "cancel"
+      ? lessonCancelPushBody(name, status, lessonStart, lessonDuration, now)
+      : lessonPushBody(name, status, lessonStart, lessonDuration, now, lateMinutes);
   } else if (context === "departure") {
     body = action === "cancel" ? departureCancelPushBody(name, now) : departurePushBody(name, now);
   } else if (context === "class") {
@@ -159,7 +187,11 @@ export const resendAttendanceNotification = onCall(async (request) => {
     ? { role: "owner", actorUid: actor.uid, source: "academy_dashboard" }
     : { role: "teacher", actorUid: actor.uid, source: "academy_dashboard" };
   const notify: AttendanceNotifyContext =
-    context === "class" ? { context: "class", classId: classId!, className } : { context };
+    context === "class"
+      ? { context: "class", classId: classId!, className }
+      : context === "lesson"
+        ? { context: "lesson", lessonRecordId: lessonRecordId!, startTime: lessonStart, durationMinutes: lessonDuration }
+        : { context };
   const notification = await sendStudentAttendanceNotificationCore(db, {
     academyId,
     studentId,
