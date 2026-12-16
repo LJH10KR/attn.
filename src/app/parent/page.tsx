@@ -337,7 +337,8 @@ export default function ParentDashboardPage() {
 
     const wc = candidate.weeklySessionCount;
     const balance = candidate.sessionBalance ?? 0;
-    const extraCount = candidate.extraSessionDates?.length ?? 0;
+    // 3-C ★7: 초과 횟수 = max(0, −잔여)(하루 여러 회 차감도 잔여와 맞음)
+    const extraCount = Math.max(0, -balance);
     const monthlySessionCount = wc * 4;
     let body: string;
     if (balance <= 0) {

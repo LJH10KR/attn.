@@ -16,6 +16,8 @@ import {
 } from "./lib/attendance-rules";
 import { isClassStatus } from "./lib/class-teachers";
 import { readSchedule } from "./lib/class-schedule";
+import { deleteLinkedAbsencesTx, splitLinked, toDayClassDoc, type DayClassDoc } from "./attendance-linked";
+import { readLedgerLogs, SessionLedgerTx } from "./lib/session-ledger";
 
 /**
  * 3-B 휴강 기록 — 결정 `docs/stage3-handoff/3-B-decisions.md` B7, 계획 `3-B-plan.md` ★11·★12·P1.
@@ -87,7 +89,9 @@ export const setClassCancellation = onCall(async (request) => {
 
     const cls = clsSnap!.exists ? (clsSnap!.data() as Record<string, unknown>) : null;
     const slots = cls ? slotsOnWeekday(readSchedule(cls.schedule), weekdayOfDate(date)) : [];
-    const recordCount = (await tx.get(recordsQuery)).size;
+    // 3-C P2: 미등원에 딸린 결석(미리 입력한 기간 결석 포함)만 있으면 함께 지우고 되돌린 뒤 휴강 — 딸리지 않은 기록만 막는다
+    const { linked, others } = splitLinked((await tx.get(recordsQuery)).docs.map(toDayClassDoc));
+    const recordCount = others.length;
     const block = classCancellationBlock({
       date,
       today,
@@ -99,6 +103,34 @@ export const setClassCancellation = onCall(async (request) => {
     if (block === "class_missing") throw new HttpsError("not-found", "반을 찾을 수 없습니다.");
     if (block) {
       throw new HttpsError("failed-precondition", classCancellationBlockMessage(block, { date, className, recordCount }));
+    }
+    if (linked.length > 0) {
+      const byStudent = new Map<string, DayClassDoc[]>();
+      for (const d of linked) {
+        const sid = d.data.studentId as string;
+        byStudent.set(sid, [...(byStudent.get(sid) ?? []), d]);
+      }
+      const studentIds = [...byStudent.keys()];
+      const studentSnaps = await tx.getAll(...studentIds.map((sid) => db.doc(`academies/${academyId}/students/${sid}`)));
+      const logsByStudent = new Map<string, Map<string, boolean>>();
+      for (const sid of studentIds) {
+        logsByStudent.set(sid, await readLedgerLogs(tx, db, academyId, sid, byStudent.get(sid)!.map((d) => d.ledgerId)));
+      }
+      studentIds.forEach((sid, i) => {
+        const snapS = studentSnaps[i]!;
+        const ledger = new SessionLedgerTx(db, tx, academyId, sid, snapS.data(), {
+          uid: actor.uid, role: actor.kind === "owner" ? "owner" : "teacher", via,
+        });
+        deleteLinkedAbsencesTx(tx, db, ledger, {
+          academyId, studentId: sid, docs: byStudent.get(sid)!, logs: logsByStudent.get(sid)!,
+          correction: {
+            by, via, studentName: typeof snapS.get("name") === "string" && snapS.get("name") ? snapS.get("name") : "학생",
+            today, allDates: true,
+          },
+        });
+        // 지워진 원생의 남은 기록이면 학생 문서가 없음 — 회차 갱신 없이 기록만 지움
+        if (snapS.exists) ledger.commit();
+      });
     }
     tx.create(ref, {
       academyId,

@@ -38,8 +38,10 @@ export type StudentAccess = {
   billingTab: boolean;
   /** 원비 설정·충전(학생 원비 필드, D11) — 학원 기본 원비 설정도 같은 권한 */
   tuitionEdit: boolean;
-  /** 수업 완료(회차 차감 + sessionLogs) */
-  sessionComplete: boolean;
+  /** 3-C 회차 쓰기(충전·회차 기록 취소·초기화의 회차 부분) — 원장·출결·청구서 권한(원생 관리만은 제외) */
+  sessionWrite: boolean;
+  /** 3-C 개별 수업 기록 — 출결 권한 또는 담당 학생(재원) */
+  recordLesson: (s: StudentAccessTarget) => boolean;
   /** 회차 기록(sessionLogs 읽기) — 원장·활성 직원 */
   sessionLogs: boolean;
   /** 청구서 목록(tuitionInvoices 읽기) */
@@ -98,7 +100,8 @@ export function studentAccess(can: HasAny, viewerUid: string | null): StudentAcc
     recordAbsence: can("lessons.attendance"),
     billingTab,
     tuitionEdit: can(["operations.students", "billing.invoices"]),
-    sessionComplete: can(["operations.students", "lessons.attendance", "billing.invoices"]),
+    sessionWrite: can(["lessons.attendance", "billing.invoices"]),
+    recordLesson: (s) => (can("lessons.attendance") || assigned(s)) && isActiveStudent(s),
     // 규칙: 출결·청구서 권한 또는 활성 직원 — 권한을 가진 직원도 활성 직원이므로 원장·활성 직원이면 충분
     sessionLogs: isMember,
     invoices: can(["billing.invoices", "billing.collections"]),

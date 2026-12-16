@@ -9,6 +9,28 @@ import {
 import { actorHasPermission, resolveAcademyActor, type AcademyActor } from "./lib/academy-access";
 import { correctionActorOf, staffDocRef, studentNameOf, writeCorrectionTx } from "./lib/attendance-corrections";
 import {
+  attendedCount,
+  linkedCounts,
+  createLinkedAbsencesTx,
+  deleteLinkedAbsencesTx,
+  readAbsenceTargetsTx,
+  readDayClassDocsTx,
+  splitLinked,
+  type AbsenceTarget,
+  type DayClassDoc,
+} from "./attendance-linked";
+import {
+  deductionLedgerId as deductionLedgerIdOf,
+  ledgerActionFor,
+  readLedgerLogs,
+  SessionLedgerTx,
+  type LedgerActor,
+} from "./lib/session-ledger";
+import {
+  arrivalAbsentClassRecordsMessage,
+  classAbsenceReason,
+  isAbsenceReason,
+  type AbsenceReason,
   ARRIVAL_CANCEL_REASON_LOCKED_MESSAGE,
   arrivalCancelBlock,
   arrivalCancelClassRecordsMessage,
@@ -35,6 +57,7 @@ import {
   type ArrivalSnapshot,
   type AttendanceStatus,
   type ClassStatus,
+  type SessionUnitRecord,
 } from "./lib/attendance-rules";
 import { isClassStatus } from "./lib/class-teachers";
 import { readSchedule } from "./lib/class-schedule";
@@ -190,8 +213,50 @@ export function billedLockError(dates: string[], period: string): HttpsError {
   );
 }
 
+/**
+ * 3-C ★4 반 출결 한 건의 회차 차감·되돌림(트랜잭션 안, 모든 읽기 뒤) — 원본 문서에 합칠 `sessionDeduction` 필드를 돌려준다.
+ * `next`가 null(기록 지우기)이면 되돌림만 하고 필드는 쓸 일이 없다.
+ */
+export function applyClassLedger(
+  tx: FirebaseFirestore.Transaction,
+  db: admin.firestore.Firestore,
+  p: {
+    academyId: string;
+    studentId: string;
+    date: string;
+    classId: string;
+    className: string;
+    recordPath: string;
+    prevData: FirebaseFirestore.DocumentData | undefined;
+    prev: SessionUnitRecord;
+    next: SessionUnitRecord;
+    studentData: FirebaseFirestore.DocumentData | undefined;
+    logs: ReadonlyMap<string, boolean>;
+    actor: LedgerActor;
+  },
+): Record<string, unknown> {
+  const { action, ledgerId } = ledgerActionFor({
+    prevData: p.prevData, prev: p.prev, next: p.next, studentData: p.studentData,
+  });
+  if (action === "none" || action === "keep") return {};
+  const ledger = new SessionLedgerTx(db, tx, p.academyId, p.studentId, p.studentData, p.actor);
+  let field: Record<string, unknown>;
+  if (action === "revert") {
+    ledger.revert(ledgerId!, p.logs.get(ledgerId!) === true, p.date);
+    field = { sessionDeduction: FieldValue.delete() };
+  } else {
+    field = {
+      sessionDeduction: ledger.deduct({
+        source: "class_attendance", lessonDate: p.date, classId: p.classId, className: p.className, sourcePath: p.recordPath,
+      }),
+    };
+  }
+  ledger.commit();
+  return field;
+}
+
 /** 처리한 사람 → 기록자 역할(원장 = academy_dashboard, 활성 직원 = teacher_dashboard — 지금과 같음) */
-function senderForActor(actor: { kind: "owner" | "staff"; uid: string }): AttendanceSender {
+export function senderForActor(actor: { kind: "owner" | "staff"; uid: string }): AttendanceSender {
   return actor.kind === "owner"
     ? { role: "owner", actorUid: actor.uid, source: "academy_dashboard" }
     : { role: "teacher", actorUid: actor.uid, source: "teacher_dashboard" };
@@ -210,14 +275,20 @@ export type ArrivalResult = {
   billedKept: boolean;
   /** 처리 뒤(또는 그대로인) 상태 */
   status: AttendanceStatus;
+  /** 3-C C2-b: 미등원과 함께 만든 반 결석 수 */
+  classAbsences?: number;
+  /** 3-C P1: 미등원 → 등원으로 바꾸며 지운 딸린 결석 수 */
+  removedClassAbsences?: number;
 };
 
 /**
  * 등원 기록 쓰기(트랜잭션) — 버튼·키오스크 공용.
- * - button: 같은 상태 그대로, 차감 잠금이면 거부, 등원→미등원은 그날 반 출결 0건일 때만
+ * - button: 같은 상태 그대로, 차감 잠금이면 거부, 등원→미등원은 그날 반 출석·지각 0건일 때만(3-C ★22)
  * - kiosk: 이미 등원이면 그대로, 차감 잠금이면 기록 그대로(알림은 호출한 쪽이 보냄)
  * 3-A ★3·B3: 문서 전체를 덮지 않고 부분 갱신 — 메모(`note`)·정정 표시는 유지, 등원이면 사유를 지우고
- * 미등원이면 사유 "기타"(이전 사유가 있으면 유지) + 등원 시각(`arrivedAt`·`arrivedAtManual`)을 지운다.
+ * 미등원이면 사유 "기타"(이전 사유가 있으면 유지 — 3-C: 고른 사유가 있으면 그 사유) + 등원 시각(`arrivedAt`·`arrivedAtManual`)을 지운다.
+ * 3-C: 미등원 + `classAbsences`면 그날 수업 있는 반마다 결석(딸린 결석, C2-b ★24),
+ * 미등원 → 등원이면 딸린 결석을 지우고 회차를 되돌린다(P1). 반 결석 알림은 없다.
  */
 export async function writeArrival(
   db: admin.firestore.Firestore,
@@ -229,37 +300,65 @@ export async function writeArrival(
     via: AttendanceVia;
     mode: ArrivalMode;
     date: string;
+    /** 3-C 미등원 사유(창에서 고름, 없으면 지금처럼) */
+    reason?: AbsenceReason;
+    /** 3-C C2-b "그날 수업도 결석으로 기록" */
+    classAbsences?: boolean;
   },
 ): Promise<ArrivalResult> {
   const { academyId, studentId, status, sender, via, mode, date } = params;
   const ref = arrivalRecordRef(db, academyId, studentId, date);
+  const studentRef = db.doc(`academies/${academyId}/students/${studentId}`);
 
   return db.runTransaction(async (tx) => {
-    const snap = await tx.get(ref);
-    const prev = arrivalSnapshotOf(snap);
+    const [snap, studentSnap] = await tx.getAll(ref, studentRef);
+    const prev = arrivalSnapshotOf(snap!);
 
     if (mode === "kiosk") {
       if (prev?.status === "present") return { changed: false, billedKept: false, status: "present" };
       if (prev?.billed) return { changed: false, billedKept: true, status: prev.status };
     }
 
-    // 미등원으로 바꿀 때만 그날 반 출결 수를 본다(읽기는 쓰기보다 먼저)
-    const classCount =
-      status === "absent" && prev?.status !== "absent"
-        ? (await tx.get(classAttendanceOnDatesQuery(db, academyId, studentId, [date]))).size
-        : 0;
-    const transition = arrivalTransition(prev, status, classCount);
+    // 상태가 바뀔 때만 그날 반 출결을 본다(미등원으로 = 출석·지각 수, 미등원에서 = 딸린 결석) — 읽기는 쓰기보다 먼저
+    const changing = !prev || prev.status !== status;
+    const dayDocs: DayClassDoc[] =
+      changing && (status === "absent" || prev?.status === "absent")
+        ? await readDayClassDocsTx(tx, db, academyId, studentId, [date])
+        : [];
+    const attended = status === "absent" ? attendedCount(dayDocs) : 0;
+    const transition = arrivalTransition(prev, status, attended);
     if (transition === "unchanged") return { changed: false, billedKept: false, status };
-    if (transition === "billed") throw billedLockError([date], snap.get("billedInvoicePeriod") as string);
+    if (transition === "billed") throw billedLockError([date], snap!.get("billedInvoicePeriod") as string);
     if (transition === "has_class_records") {
-      throw new HttpsError(
-        "failed-precondition",
-        `오늘 수업 출결이 ${classCount}건 있어 미등원으로 바꿀 수 없습니다.`,
-      );
+      throw new HttpsError("failed-precondition", arrivalAbsentClassRecordsMessage(attended));
     }
     if (transition === "has_departure") throw new HttpsError("failed-precondition", departureLockTodayMessage(false));
 
-    const reason = reasonForStatus(status, snap.get("reason"));
+    const studentData = studentSnap!.exists ? studentSnap!.data()! : null;
+    // P1 미등원 → 등원: 딸린 결석을 지우고 되돌림
+    const linked = studentData && status === "present" && prev?.status === "absent" ? splitLinked(dayDocs).linked : [];
+    const reason = status === "absent" ? params.reason ?? reasonForStatus(status, snap!.get("reason")) : null;
+    const targets: AbsenceTarget[] =
+      studentData && status === "absent" && params.classAbsences === true
+        ? await readAbsenceTargetsTx(tx, db, academyId, studentData, [date], dayDocs)
+        : [];
+    const logs = await readLedgerLogs(tx, db, academyId, studentId, linked.map((d) => d.ledgerId));
+
+    let created = 0;
+    let removed = 0;
+    if (studentData && (linked.length > 0 || targets.length > 0)) {
+      const ledger = new SessionLedgerTx(db, tx, academyId, studentId, studentData, {
+        uid: sender.actorUid, role: sender.role, via,
+      });
+      removed = deleteLinkedAbsencesTx(tx, db, ledger, { academyId, studentId, docs: linked, logs, correction: null });
+      created = createLinkedAbsencesTx(tx, db, ledger, {
+        academyId, studentId, studentData, targets, reason: reason ?? "general",
+        writer: { uid: sender.actorUid, role: sender.role, source: sender.source },
+        correction: null,
+      });
+      ledger.commit();
+    }
+
     tx.set(
       ref,
       {
@@ -276,12 +375,12 @@ export async function writeArrival(
         source: sender.source,
         via,
         statusChangedAt: FieldValue.serverTimestamp(),
-        ...(snap.exists && snap.get("createdAt") ? {} : { createdAt: FieldValue.serverTimestamp() }),
+        ...(snap!.exists && snap!.get("createdAt") ? {} : { createdAt: FieldValue.serverTimestamp() }),
         updatedAt: FieldValue.serverTimestamp(),
       },
       { merge: true },
     );
-    return { changed: true, billedKept: false, status };
+    return { changed: true, billedKept: false, status, classAbsences: created, removedClassAbsences: removed };
   });
 }
 
@@ -295,6 +394,8 @@ export function sendArrivalNotification(
     sender: AttendanceSender;
     studentData: Record<string, unknown>;
     date: string;
+    /** 3-C 미등원 사유(알림 기록용, 없으면 기타) */
+    reason?: AbsenceReason;
   },
 ): Promise<AttendanceNotifyOutcome> {
   const { academyId, studentId, status, sender, studentData, date } = params;
@@ -308,7 +409,7 @@ export function sendArrivalNotification(
     notify: { context: "arrival" },
     limit: "daily_change",
     date,
-    ...(status === "absent" ? { reason: "general" } : {}),
+    ...(status === "absent" ? { reason: params.reason ?? "general" } : {}),
   });
 }
 
@@ -351,7 +452,24 @@ export type RecordOutcome = {
   lateMinutes?: number | null;
   /** 3-B ★2 — 지각 분만 바꿈(알림 없음, 정정 이력) */
   minutesOnly?: boolean;
+  /** 3-C C2-b 미등원과 함께 만든 반 결석 수 / P1 등원으로 바꾸며 지운 딸린 결석 수 */
+  classAbsences?: number;
+  removedClassAbsences?: number;
 };
+
+/** 3-C 미등원 사유 입력(선택) — 미등원일 때만 */
+export function parseArrivalReason(raw: unknown, status: AttendanceStatus): AbsenceReason | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (!isAbsenceReason(raw) || status !== "absent") throw new HttpsError("invalid-argument", "요청이 올바르지 않습니다.");
+  return raw;
+}
+
+/** 3-C C2-b 체크 입력(선택, 없으면 false — 옛 앱 그대로) */
+export function parseClassAbsencesFlag(raw: unknown): boolean {
+  if (raw === undefined || raw === null) return false;
+  if (typeof raw !== "boolean") throw new HttpsError("invalid-argument", "요청이 올바르지 않습니다.");
+  return raw;
+}
 
 /**
  * 오늘 등원/미등원 처리 — `recordStudentArrival`·일괄(`recordAttendanceBatch`) 공용.
@@ -359,16 +477,30 @@ export type RecordOutcome = {
  */
 export async function recordArrivalCore(
   db: admin.firestore.Firestore,
-  params: { academyId: string; studentId: string; status: AttendanceStatus; via: AttendanceVia; callerUid: string; date?: unknown },
+  params: {
+    academyId: string;
+    studentId: string;
+    status: AttendanceStatus;
+    via: AttendanceVia;
+    callerUid: string;
+    date?: unknown;
+    reason?: AbsenceReason;
+    classAbsences?: boolean;
+  },
 ): Promise<RecordOutcome> {
-  const { academyId, studentId, status, via, callerUid } = params;
+  const { academyId, studentId, status, via, callerUid, reason, classAbsences } = params;
   const date = seoulDateString();
   assertRecordDate(params.date, date);
   const { studentData, sender } = await assertArrivalAccess(db, academyId, studentId, callerUid);
-  const result = await writeArrival(db, { academyId, studentId, status, sender, via, mode: "button", date });
+  const result = await writeArrival(db, {
+    academyId, studentId, status, sender, via, mode: "button", date, reason, classAbsences,
+  });
   if (!result.changed) return { ok: true, status, changed: false, notification: null };
-  const notification = await sendArrivalNotification(db, { academyId, studentId, status, sender, studentData, date });
-  return { ok: true, status, changed: true, notification };
+  const notification = await sendArrivalNotification(db, { academyId, studentId, status, sender, studentData, date, reason });
+  return {
+    ok: true, status, changed: true, notification,
+    ...linkedCounts(result.classAbsences ?? 0, result.removedClassAbsences ?? 0),
+  };
 }
 
 /** 원장·출결 권한 직원·담당 선생님 — 오늘 등원/미등원(선택 입력 `date` = 화면 날짜, B1) */
@@ -379,6 +511,8 @@ export const recordStudentArrival = onCall(async (request) => {
   const studentId = requireId(data.studentId);
   const status = parseStatus(data.status);
   const via = parseVia(data.via, ARRIVAL_VIA, "student_detail");
+  const reason = parseArrivalReason(data.reason, status);
+  const classAbsences = parseClassAbsencesFlag(data.classAbsences);
   return recordArrivalCore(admin.firestore(), {
     academyId,
     studentId,
@@ -386,6 +520,8 @@ export const recordStudentArrival = onCall(async (request) => {
     via,
     callerUid: request.auth.uid,
     date: data.date,
+    reason,
+    classAbsences,
   });
 });
 
@@ -440,15 +576,22 @@ export async function recordClassCore(
     const student = studentSnap!.data() as Record<string, unknown>;
     const cls = clsSnap!.data() as Record<string, unknown>;
     const slots = slotsOnWeekday(readSchedule(cls.schedule), weekday);
+    const arrival = arrivalSnapshotOf(arrivalSnap!);
     const block = classAttendanceBlock({
       studentActive: isActiveStudent(student),
       isMember: readUidList(student.classIds).includes(classId),
       classEnded: isClassStatus(cls.status) && cls.status === "ended",
       hasLessonToday: slots.length > 0,
-      arrival: arrivalSnapshotOf(arrivalSnap!),
+      arrival,
       classCancelled: cancelSnap!.exists,
+      next: status,
     });
     if (block) throw new HttpsError("failed-precondition", CLASS_ATTENDANCE_BLOCK_MESSAGES[block]);
+    // 3-C ★21 미등원 날의 결석 = 미등원에 딸린 결석(사유 기본 = 미등원 사유)
+    const absentDay = arrival?.status === "absent";
+    const prevData = recordSnap!.exists ? recordSnap!.data() : undefined;
+    const ledgerId = deductionLedgerIdOf(prevData);
+    const logs = await readLedgerLogs(tx, db, academyId, studentId, [ledgerId]);
 
     const className = typeof cls.name === "string" && cls.name ? cls.name : "반";
     const slotTimes = slots.map((s) => ({ start: s.start, end: s.end }));
@@ -478,8 +621,20 @@ export async function recordClassCore(
       });
       return { changed: true as const, minutesOnly: true as const, student, className, slotTimes };
     }
+    const prevReason = recordSnap!.exists ? recordSnap!.get("reason") : null;
     const reason =
-      status === "late" ? null : reasonForStatus(status, recordSnap!.exists ? recordSnap!.get("reason") : null);
+      status === "late" || status === "present"
+        ? null
+        : absentDay
+          ? classAbsenceReason(prevStatus === "absent" ? prevReason : null, arrivalSnap!.get("reason"))
+          : reasonForStatus("absent", prevStatus === "absent" ? prevReason : null);
+    // 3-C ★4 회차 — 같은 트랜잭션에서 차감·되돌림
+    const deductionField = applyClassLedger(tx, db, {
+      academyId, studentId, date, classId, className, recordPath: recordRef.path,
+      prevData, prev: prevStatus ? { layer: "class", status: prevStatus, reason: typeof prevReason === "string" ? prevReason : null } : null,
+      next: { layer: "class", status, reason },
+      studentData: student, logs, actor: { uid: sender.actorUid, role: sender.role, via },
+    });
     tx.set(
       recordRef,
       {
@@ -490,6 +645,8 @@ export async function recordClassCore(
         status,
         lateMinutes: status === "late" ? lateMinutes : FieldValue.delete(),
         reason: reason ?? FieldValue.delete(),
+        ...(absentDay ? { withArrival: true } : status !== "absent" ? { withArrival: FieldValue.delete() } : {}),
+        ...deductionField,
         className,
         slots: slotTimes,
         markedByUid: sender.actorUid,
@@ -587,13 +744,10 @@ export const cancelClassAttendance = onCall(async (request) => {
     }
     if (!studentSnap!.exists) throw new HttpsError("not-found", "학생을 찾을 수 없습니다.");
     if (!recordSnap!.exists) return { changed: false };
-    // ★4 — 3단계 회차 자동 차감 연결 자리: 지금은 sessionDeduction을 쓰는 곳이 없어 걸리지 않는다.
-    // 3단계에서 반 출석 자동 차감을 연결하면 이 거부를 "차감({ledgerId})을 되돌린 뒤 삭제"로 바꾼다
-    // (2-I-decisions 5-4 A: 출석을 취소·결석으로 바꾸면 자동 차감한 1회를 되돌림).
-    const deduction = recordSnap!.get("sessionDeduction");
-    if (deduction !== undefined && deduction !== null) {
-      throw new HttpsError("failed-precondition", "회차 차감이 연결된 기록이라 취소할 수 없습니다.");
-    }
+    // 3-C ★4(2-J ★4 교체) — 회차 차감이 연결된 기록은 같은 트랜잭션에서 차감을 되돌린 뒤 삭제
+    const prevData = recordSnap!.data();
+    const ledgerId = deductionLedgerIdOf(prevData);
+    const logs = await readLedgerLogs(tx, db, academyId, studentId, [ledgerId]);
     const cancelled = classStatusOf(recordSnap!.get("status"));
     const currentName = clsSnap!.get("name");
     const snapshotName = recordSnap!.get("className");
@@ -603,6 +757,13 @@ export const cancelClassAttendance = onCall(async (request) => {
         : typeof snapshotName === "string" && snapshotName
           ? snapshotName
           : "반";
+    const reasonRaw = recordSnap!.get("reason");
+    applyClassLedger(tx, db, {
+      academyId, studentId, date, classId, className, recordPath: recordRef.path, prevData,
+      prev: { layer: "class", status: cancelled, reason: typeof reasonRaw === "string" ? reasonRaw : null },
+      next: null,
+      studentData: studentSnap!.data(), logs, actor: { uid: sender.actorUid, role: sender.role, via },
+    });
     tx.delete(recordRef);
     return { changed: true, cancelled, student: studentSnap!.data() as Record<string, unknown>, className };
   });
@@ -655,22 +816,32 @@ export const cancelStudentArrival = onCall(async (request) => {
     }
     if (!snap!.exists) return { changed: false };
     // 반 출결 기록 함수도 이 등원 문서를 읽으므로, 동시에 처리돼도 Firestore가 순서를 맞춘다
-    const classCount = (await tx.get(classAttendanceOnDatesQuery(db, academyId, studentId, [date]))).size;
+    const dayDocs = await readDayClassDocsTx(tx, db, academyId, studentId, [date]);
     const status: AttendanceStatus = snap!.get("status") === "absent" ? "absent" : "present";
+    // 3-C ★23 미등원에 딸린 결석은 미등원과 함께 지운다(남은 수 = 딸리지 않은 기록)
+    const { linked, others } = status === "absent" ? splitLinked(dayDocs) : { linked: [], others: dayDocs };
     const reasonRaw = snap!.get("reason");
     const block = arrivalCancelBlock({
       status,
       reason: typeof reasonRaw === "string" ? reasonRaw : null,
       billed: isBilledRecord(snap!.data()),
-      classRecordCount: classCount,
+      classRecordCount: others.length,
       departed: snap!.get("departed") === true,
     });
     if (block === "has_class_records") {
-      throw new HttpsError("failed-precondition", arrivalCancelClassRecordsMessage(classCount));
+      throw new HttpsError("failed-precondition", arrivalCancelClassRecordsMessage(others.length));
     }
     if (block === "has_departure") throw new HttpsError("failed-precondition", departureLockTodayMessage(true));
     if (block === "billed") throw billedLockError([date], snap!.get("billedInvoicePeriod") as string);
     if (block === "reason_locked") throw new HttpsError("failed-precondition", ARRIVAL_CANCEL_REASON_LOCKED_MESSAGE);
+    if (linked.length > 0) {
+      const logs = await readLedgerLogs(tx, db, academyId, studentId, linked.map((d) => d.ledgerId));
+      const ledger = new SessionLedgerTx(db, tx, academyId, studentId, student, {
+        uid: sender.actorUid, role: sender.role, via,
+      });
+      deleteLinkedAbsencesTx(tx, db, ledger, { academyId, studentId, docs: linked, logs, correction: null });
+      ledger.commit();
+    }
     tx.delete(ref);
     return { changed: true, cancelled: status, student };
   });

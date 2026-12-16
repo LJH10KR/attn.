@@ -235,7 +235,7 @@ assert.deepEqual(k3.slots, [WD_Y1 !== WD_TODAY ? { start: "16:00", end: "18:00" 
 assert.equal(k3.markedByRole, "teacher");
 assert.ok(k3.correctedAt);
 // 반 출결이 있는 날은 등원 → 미등원·삭제 거부
-await assert.rejects(fixArrival("s3", Y1, "absent"), /수업 출결 기록이 1건 있어 미등원으로 바꿀 수 없습니다\. 수업 출결을 먼저 정정해 주세요\./);
+await assert.rejects(fixArrival("s3", Y1, "absent"), /수업 출석·지각 기록이 1건 있어 미등원으로 바꿀 수 없습니다\. 수업 출결을 먼저 정정해 주세요\./);
 await assert.rejects(fixArrival("s3", Y1, null), /수업 출결 기록이 1건 있어 등원 기록을 지울 수 없습니다/);
 // 등원 시각 고치기는 반 출결이 있어도 허용
 assert.equal((await fixArrival("s3", Y1, "present", { arrivedAtTime: "15:50" })).changed, true);
@@ -269,12 +269,17 @@ await assert.rejects(fixClass("cGone", "s1", Y1, "present"), /반을 찾을 수 
 // 휴원 원생도 지난 날짜 정정 가능
 assert.equal((await fixArrival("s10", Y1, "present")).changed, true);
 
-// --- sessionDeduction 거부(바꾸기·지우기·사유) ---
+// --- sessionDeduction이 있어도 바꾸기·지우기·사유(3-C ★4: 3-A 거부 줄 교체 — 되돌림·차감은 같은 트랜잭션) ---
+// 여기 표시는 로그가 없는 표시(★5)라 잔여는 바뀌지 않는다(실제 차감·되돌림은 session-3c 스모크)
 await classRef("cEnd", "s5", Y1).update({ sessionDeduction: { ledgerId: "l1", at: Timestamp.now() } });
-await assert.rejects(fixClass("cEnd", "s5", Y1, "present"), /회차 차감이 연결된 기록이라 정정할 수 없습니다/);
-await assert.rejects(fixClass("cEnd", "s5", Y1, null), /회차 차감이 연결된 기록이라/);
-await assert.rejects(details({ layer: "class", classId: "cEnd", studentId: "s5", date: Y1, reason: "illness" }), /회차 차감/);
 assert.equal((await details({ layer: "class", classId: "cEnd", studentId: "s5", date: Y1, note: "보강 예정" })).changed, true, "코멘트는 허용");
+assert.equal((await fixClass("cEnd", "s5", Y1, "present")).changed, true, "결석(기타) → 출석 = 1회 그대로, 표시 유지");
+assert.ok((await classDoc("cEnd", "s5", Y1)).sessionDeduction);
+assert.equal((await fixClass("cEnd", "s5", Y1, "absent", { reason: "illness" })).changed, true, "질병 결석 = 0회 → 되돌림");
+assert.equal((await classDoc("cEnd", "s5", Y1)).sessionDeduction, undefined, "표시 지움");
+assert.equal((await db.doc(`academies/${A}/students/s5`).get()).get("sessionBalance"), undefined, "로그 없는 표시 — 잔여 그대로");
+await classRef("cEnd", "s5", Y1).update({ sessionDeduction: { ledgerId: "l2", at: Timestamp.now() } });
+assert.equal((await fixClass("cEnd", "s5", Y1, null)).changed, true, "지우기 허용");
 
 // --- 차감 잠금(★4): 상태·삭제·사유 거부, 메모 허용 ---
 await arrivalRef("s6", Y1).set({

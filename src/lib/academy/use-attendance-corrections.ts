@@ -13,7 +13,9 @@ import { getFirebaseFunctions } from "@/lib/firebase/client-app";
 
 export type CorrectionVia = "attendance_screen" | "student_detail";
 
-export type CallOutcome = { ok: true; changed: boolean } | { ok: false; message: string };
+export type CallOutcome =
+  | { ok: true; changed: boolean; classAbsences?: number; removedClassAbsences?: number; lessonRecordId?: string | null; recent?: boolean }
+  | { ok: false; message: string };
 
 export type BatchAction = "arrive" | "depart" | "class_present" | "class_absent";
 export type BatchMode = "today" | "past";
@@ -42,7 +44,8 @@ export function useAttendanceCorrections(academyId: string) {
       setBusyKey(key);
       try {
         const res = await httpsCallable(getFirebaseFunctions(), name)({ academyId, ...payload });
-        return { ok: true, changed: (res.data as { changed?: boolean }).changed !== false };
+        const d = res.data as { changed?: boolean; classAbsences?: number; removedClassAbsences?: number };
+        return { ok: true, changed: d.changed !== false, classAbsences: d.classAbsences, removedClassAbsences: d.removedClassAbsences };
       } catch (e) {
         return { ok: false, message: attendanceActionErrorMessage(e, FALLBACK) };
       } finally {
@@ -61,6 +64,8 @@ export function useAttendanceCorrections(academyId: string) {
       reason?: AbsenceReason;
       arrivedAtTime?: string | null;
       via: CorrectionVia;
+      /** 3-C C2-b — 미등원일 때만 "그날 수업도 결석으로 기록" */
+      classAbsences?: boolean;
     }) => run(`${p.studentId}:arrival:correct`, "correctStudentArrival", p),
     [run],
   );

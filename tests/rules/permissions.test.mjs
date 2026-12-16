@@ -186,12 +186,15 @@ describe("원생 관리 권한(operations.students)", () => {
     await assertFails(setDoc(doc(dbAs(OWNER), academyPath("students", "new-student")), { name: "x" }));
   });
 
-  it("원비·회차 필드는 4단계까지 지금처럼 고친다", async () => {
+  it("원비 필드는 4단계까지 지금처럼 고치고, 회차 필드(3-C 서버만)는 거부", async () => {
     const db = dbAs("staff-students");
     await assertSucceeds(
       updateDoc(doc(db, academyPath("students", STUDENT)), { tuitionAmount: 110000 }),
     );
-    await assertSucceeds(updateDoc(doc(db, academyPath("students", STUDENT)), { sessionBalance: 2 }));
+    await assertSucceeds(updateDoc(doc(db, academyPath("students", STUDENT)), { weeklySessionCount: 2 }));
+    await assertFails(updateDoc(doc(db, academyPath("students", STUDENT)), { sessionBalance: 2 }));
+    await assertFails(updateDoc(doc(db, academyPath("students", STUDENT)), { extraSessionDates: ["2026-11-04"] }));
+    await assertFails(updateDoc(doc(db, academyPath("students", STUDENT)), { sentSessionPaymentReminder: true }));
   });
 
   it("원생 메모(studentNotes)는 원생 관리 권한만 읽고, 쓰기는 모두 거부", async () => {
@@ -237,6 +240,16 @@ describe("청구서 권한(billing.invoices)", () => {
     );
   });
 
+  it("회차 필드·회차 기록은 서버만(3-C) — 청구서 권한도 거부", async () => {
+    const db = dbAs("staff-billing");
+    await assertFails(updateDoc(doc(db, academyPath("students", STUDENT)), { sessionBalance: 9 }));
+    await assertFails(updateDoc(doc(db, academyPath("students", STUDENT)), { extraSessionDates: [] }));
+    await assertSucceeds(getDocs(collection(db, academyPath("students", STUDENT, "sessionLogs"))));
+    await assertFails(
+      setDoc(doc(db, academyPath("students", STUDENT, "sessionLogs", "log-2")), { delta: 5 }),
+    );
+  });
+
   it("결석 차감 기본값을 저장한다", async () => {
     const db = dbAs("staff-billing");
     await assertSucceeds(
@@ -267,18 +280,36 @@ describe("청구서 권한(billing.invoices)", () => {
 });
 
 describe("출결 권한(lessons.attendance)", () => {
-  it("잔여 회차 차감과 수업 완료 기록만 가능", async () => {
+  it("3-C: 잔여 회차·회차 기록은 클라이언트가 쓰지 못한다(서버 자동 차감·개별 수업 기록), 회차 기록 읽기는 가능", async () => {
     const db = dbAs("staff-attendance");
-    await assertSucceeds(updateDoc(doc(db, academyPath("students", STUDENT)), { sessionBalance: 3 }));
-    await assertSucceeds(
+    await assertFails(updateDoc(doc(db, academyPath("students", STUDENT)), { sessionBalance: 3 }));
+    await assertFails(
+      updateDoc(doc(db, academyPath("students", STUDENT)), { sessionBalance: 3, extraSessionDates: ["2026-11-04"] }),
+    );
+    await assertFails(
       setDoc(doc(db, academyPath("students", STUDENT, "sessionLogs", "log-1")), {
         recordedByUid: "staff-attendance",
         wasExtra: false,
       }),
     );
+    await assertSucceeds(getDocs(collection(db, academyPath("students", STUDENT, "sessionLogs"))));
     await assertFails(
       updateDoc(doc(db, academyPath("students", STUDENT)), { tuitionAmount: 1 }),
     );
+  });
+
+  it("3-C: 원장도 잔여 회차·회차 기록 쓰기·삭제 거부", async () => {
+    const db = dbAs(OWNER);
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), academyPath("students", STUDENT, "sessionLogs", "old-log")), { wasExtra: false });
+    });
+    await assertFails(updateDoc(doc(db, academyPath("students", STUDENT)), { sessionBalance: 30 }));
+    await assertFails(updateDoc(doc(db, academyPath("students", STUDENT)), { extraSessionDates: [] }));
+    await assertFails(setDoc(doc(db, academyPath("students", STUDENT, "sessionLogs", "log-9")), { wasExtra: false }));
+    await assertFails(deleteDoc(doc(db, academyPath("students", STUDENT, "sessionLogs", "old-log"))));
+    await assertSucceeds(getDoc(doc(db, academyPath("students", STUDENT, "sessionLogs", "old-log"))));
+    // 원비 필드는 4단계까지 그대로
+    await assertSucceeds(updateDoc(doc(db, academyPath("students", STUDENT)), { tuitionAmount: 130000 }));
   });
 
   it("키오스크 설정을 읽는다", async () => {

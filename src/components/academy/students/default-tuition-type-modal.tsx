@@ -1,20 +1,12 @@
 "use client";
 
 import { FirebaseError } from "firebase/app";
-import {
-  collection,
-  deleteField,
-  doc,
-  getDoc,
-  getDocs,
-  serverTimestamp,
-  setDoc,
-  writeBatch,
-} from "firebase/firestore";
+import { deleteField, doc, getDoc, serverTimestamp, setDoc } from "firebase/firestore";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { academySessionTuitionSettingsPath, type TuitionType } from "@/lib/firebase/attn-schema";
 import { getFirebaseDb } from "@/lib/firebase/client-app";
+import { callApplyDefaultTuition } from "@/lib/academy/use-lesson-actions";
 import { useBodyScrollLock } from "@/lib/ui/use-body-scroll-lock";
 
 /**
@@ -139,8 +131,24 @@ export function DefaultTuitionTypeModal({
 
     setBusyMode(applyAll ? "applyAll" : "save");
     try {
-      const db = getFirebaseDb();
+      if (applyAll) {
+        // 3-C: 기본 설정 저장 + 모든 원생 일괄 적용을 서버 함수로(매월로 적용하면 회차 정보를 지움 — 회차 정보가 있으면 원장·출결·청구서 권한만)
+        const res = await callApplyDefaultTuition(academyId, {
+          type,
+          ...(result.dayNum != null ? { dueDay: result.dayNum } : {}),
+          ...(result.amountNum != null ? { amount: result.amountNum } : {}),
+          ...(result.weeklyCount != null ? { weeklyCount: result.weeklyCount } : {}),
+          ...(result.priceNum != null ? { price: result.priceNum } : {}),
+        });
+        if (!res.ok) {
+          setError(res.message);
+          return;
+        }
+        setSavedMsg(`저장 완료 · ${res.appliedCount}명 학생에게 일괄 적용되었습니다.`);
+        return;
+      }
 
+      const db = getFirebaseDb();
       const settingsUpdate: Record<string, unknown> = {
         defaultTuitionType: type,
         updatedAt: serverTimestamp(),
@@ -157,39 +165,7 @@ export function DefaultTuitionTypeModal({
         settingsUpdate.defaultTuitionAmount = deleteField();
       }
       await setDoc(doc(db, academySessionTuitionSettingsPath(academyId)), settingsUpdate, { merge: true });
-
-      if (applyAll) {
-        const studentsSnap = await getDocs(collection(db, "academies", academyId, "students"));
-        const allDocs = studentsSnap.docs;
-        for (let i = 0; i < allDocs.length; i += 499) {
-          const batch = writeBatch(db);
-          for (const studentDoc of allDocs.slice(i, i + 499)) {
-            const studentRef = doc(db, "academies", academyId, "students", studentDoc.id);
-            const updates: Record<string, unknown> = { tuitionType: deleteField(), updatedAt: serverTimestamp() };
-            if (type === "monthly_fixed") {
-              if (result.dayNum != null) updates.tuitionDueDayOfMonth = result.dayNum;
-              if (result.amountNum != null) updates.tuitionAmount = result.amountNum;
-              updates.weeklySessionCount = deleteField();
-              updates.pricePerSession = deleteField();
-              updates.sessionBalance = deleteField();
-              updates.extraSessionDates = deleteField();
-              updates.sentSessionPaymentReminder = deleteField();
-              updates.tuitionReminderConfirmedAt = deleteField();
-              updates.tuitionReminderConfirmedByUid = deleteField();
-            } else {
-              if (result.weeklyCount != null) updates.weeklySessionCount = result.weeklyCount;
-              if (result.priceNum != null) updates.pricePerSession = result.priceNum;
-              updates.tuitionDueDayOfMonth = deleteField();
-              updates.tuitionAmount = deleteField();
-            }
-            batch.update(studentRef, updates);
-          }
-          await batch.commit();
-        }
-        setSavedMsg(`저장 완료 · ${allDocs.length}명 학생에게 일괄 적용되었습니다.`);
-      } else {
-        setSavedMsg("기본 납부 방식이 저장되었습니다.");
-      }
+      setSavedMsg("기본 납부 방식이 저장되었습니다.");
     } catch (e) {
       setError(fsErr(e));
     } finally {

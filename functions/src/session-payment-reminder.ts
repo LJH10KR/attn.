@@ -9,6 +9,7 @@ import {
 } from "./push-subscription-delivery";
 import { resolveParentRecipients } from "./lib/parent-recipients";
 import { isBillableStudent } from "./lib/student-profile";
+import { extraSessionCount } from "./lib/attendance-rules";
 
 const REGION = "asia-northeast3";
 
@@ -75,7 +76,8 @@ async function sendSessionPaymentReminderToRecipient(
   }
 
   // 납부 안내 메시지 구성 (월 4주 단위 정산)
-  const extraCount = extraSessionDates.length;
+  // 3-C ★7: 초과 횟수 = max(0, −잔여)(하루 여러 회·부분 충전에도 잔여와 맞음 — 날짜 목록은 참고용)
+  const extraCount = extraSessionCount(sessionBalance);
   const monthlySessionCount = weeklySessionCount * 4;
   let body: string;
   if (sessionBalance <= 0) {

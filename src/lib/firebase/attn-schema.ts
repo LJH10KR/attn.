@@ -512,7 +512,22 @@ export type SessionLogDoc = {
   recordedByUid: string;
   /** 기록 시점에 sessionBalance가 0 이하였던 경우 true (초과 수업) */
   wasExtra: boolean;
+  /** 3-C — 서버만 씀. 옛 클라이언트 기록(출처 없음)은 "수동" */
+  kind?: "deduct" | "charge";
+  source?: "class_attendance" | "lesson_record" | "charge";
+  delta?: number;
+  lessonDate?: string;
+  classId?: string;
+  className?: string;
+  lessonRecordId?: string;
+  durationMinutes?: number;
+  balanceAfter?: number;
 };
+
+/** 3-C `academies/{academyId}/lessonRecords` — 개별 수업(반 없이 원생 × 수업 한 번, 서버만 씀) */
+export function academyLessonRecordsPath(academyId: string): string {
+  return `${academyPath(academyId)}/lessonRecords`;
+}
 
 export function academyStudentSessionLogsPath(academyId: string, studentId: string): string {
   return `${academyStudentsPath(academyId)}/${studentId}/sessionLogs`;

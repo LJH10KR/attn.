@@ -2,6 +2,7 @@ import * as admin from "firebase-admin";
 import { Timestamp } from "firebase-admin/firestore";
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { classAttendanceCol, classCancellationRef, requireId } from "./attendance";
+import { lessonRecordsCol } from "./lesson-records";
 import { classStatusOf, formatSeoulHHmm, seoulDateString, type ClassStatus } from "./lib/attendance-rules";
 import { readUidList } from "./lib/parent-recipients";
 import { normalizeStudentStatus } from "./lib/student-profile";
@@ -29,6 +30,8 @@ export type HistoryDay = {
   } | null;
   classes: { classId: string; className: string; status: ClassStatus; lateMinutes: number | null; reason: string | null }[];
   cancellations: { classId: string; className: string }[];
+  /** 3-C 개별 수업(메모·회차·처리자 없음) */
+  lessons: { startTime: string; durationMinutes: number; status: "present" | "late"; lateMinutes: number | null }[];
   corrected: boolean;
 };
 
@@ -73,26 +76,46 @@ export const getStudentAttendanceHistory = onCall(async (request) => {
   const dates = recentSeoulDates(today, ATTENDANCE_HISTORY_DAYS);
   const start = dates[0]!;
 
-  const [arrivalSnap, ...classSnaps] = await Promise.all([
+  const chunks = [dates.slice(0, 30), dates.slice(30)].filter((chunk) => chunk.length > 0);
+  const [arrivalSnap, ...restSnaps] = await Promise.all([
     db
       .collection(`academies/${academyId}/students/${studentId}/attendanceRecords`)
       .where("date", ">=", start)
       .where("date", "<=", today)
       .get(),
-    ...[dates.slice(0, 30), dates.slice(30)]
-      .filter((chunk) => chunk.length > 0)
-      .map((chunk) => classAttendanceCol(db, academyId).where("studentId", "==", studentId).where("date", "in", chunk).get()),
+    ...chunks.map((chunk) => classAttendanceCol(db, academyId).where("studentId", "==", studentId).where("date", "in", chunk).get()),
+    // 3-C 개별 수업 — 반 출결과 같은 조회 모양(색인 추가 없음)
+    ...chunks.map((chunk) => lessonRecordsCol(db, academyId).where("studentId", "==", studentId).where("date", "in", chunk).get()),
   ]);
+  const classSnaps = restSnaps.slice(0, chunks.length);
+  const lessonSnaps = restSnaps.slice(chunks.length);
 
   const days = new Map<string, HistoryDay>();
   const dayOf = (date: string): HistoryDay => {
     let d = days.get(date);
     if (!d) {
-      d = { date, arrival: null, classes: [], cancellations: [], corrected: false };
+      d = { date, arrival: null, classes: [], cancellations: [], lessons: [], corrected: false };
       days.set(date, d);
     }
     return d;
   };
+
+  for (const snap of lessonSnaps) {
+    for (const doc of snap.docs) {
+      const x = doc.data();
+      const date = str(x.date);
+      const startTime = str(x.startTime);
+      if (!date || !startTime || typeof x.durationMinutes !== "number") continue;
+      const status = x.status === "late" ? "late" : "present";
+      dayOf(date).lessons.push({
+        startTime,
+        durationMinutes: x.durationMinutes,
+        status,
+        lateMinutes: status === "late" && typeof x.lateMinutes === "number" ? x.lateMinutes : null,
+      });
+      if (x.correctedAt != null) dayOf(date).corrected = true;
+    }
+  }
 
   for (const doc of arrivalSnap.docs) {
     const x = doc.data();
@@ -148,6 +171,7 @@ export const getStudentAttendanceHistory = onCall(async (request) => {
       ...d,
       classes: d.classes.sort((a, b) => a.className.localeCompare(b.className, "ko")),
       cancellations: d.cancellations.sort((a, b) => a.className.localeCompare(b.className, "ko")),
+      lessons: d.lessons.sort((a, b) => a.startTime.localeCompare(b.startTime)),
     }))
     .sort((a, b) => b.date.localeCompare(a.date));
   return { ok: true as const, from: start, to: today, days: out };

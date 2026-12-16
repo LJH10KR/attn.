@@ -168,6 +168,8 @@ export const listAttendanceNotifications = onCall(async (request) => {
       academyId?: unknown;
       kind?: unknown;
       context?: unknown;
+      startTime?: unknown;
+      durationMinutes?: unknown;
       classId?: unknown;
       className?: unknown;
       action?: unknown;
@@ -193,11 +195,16 @@ export const listAttendanceNotifications = onCall(async (request) => {
         | "late"
         | "absent"
         | "left",
-      // 2-I 이전 기록은 context 없음 = 등원 맥락(3-B: 하원 departure)
-      context: (x.context === "class" ? "class" : x.context === "departure" ? "departure" : "arrival") as
-        | "arrival"
-        | "class"
-        | "departure",
+      // 2-I 이전 기록은 context 없음 = 등원 맥락(3-B: 하원 departure, 3-C: 개별 수업 lesson)
+      context: (x.context === "class"
+        ? "class"
+        : x.context === "departure"
+          ? "departure"
+          : x.context === "lesson"
+            ? "lesson"
+            : "arrival") as "arrival" | "class" | "departure" | "lesson",
+      startTime: typeof x.startTime === "string" ? x.startTime : null,
+      durationMinutes: typeof x.durationMinutes === "number" ? x.durationMinutes : null,
       classId: typeof x.classId === "string" ? x.classId : null,
       className: typeof x.className === "string" ? x.className : null,
       // 2-J 기록 취소 정정 알림 — 없는 문서는 기록 알림

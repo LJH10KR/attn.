@@ -20,7 +20,11 @@ const arrival = (status, extra = {}) => ({
 });
 const record = (classId, studentId, status, extra = {}) => ({
   classId, studentId, status, lateMinutes: null, className: `${classId}이름`, slots: [], reason: null, comment: null,
-  corrected: false, hasSessionDeduction: false, ...extra,
+  corrected: false, hasSessionDeduction: false, withArrival: false, ...extra,
+});
+const lesson = (id, studentId, startTime, extra = {}) => ({
+  id, studentId, startTime, durationMinutes: 50, status: "present", lateMinutes: null, memo: null,
+  billing: "session", hasSessionDeduction: true, corrected: false, ...extra,
 });
 
 const classes = [
@@ -111,9 +115,54 @@ describe("buildDayRoster", () => {
     assert.equal(opts.at(-1), ROSTER_FILTER_NO_CLASS);
   });
 
-  it("빈 날", () => {
+  it("빈 날 — 3-C: 반이 하나도 없는 재원생은 등원 전에도 \"수업 반 없는 원생 · 개별 수업\" 묶음에 보인다", () => {
     const empty = buildDayRoster({ weekday: 7, classes, students, arrivals: new Map(), records: [] });
-    assert.deepEqual(empty, { sections: [], noClass: [] });
+    assert.deepEqual(empty.sections, []);
+    assert.deepEqual(empty.noClass, [{ studentId: "e", name: "자차", gradeLabel: "중2", arrival: null, lessons: [] }]);
+    // 퇴원·휴원·예비 원생은 반이 없어도 넣지 않는다
+    const others = buildDayRoster({
+      weekday: 7, classes, students: [stu("x", "휴원", [], "on_leave"), stu("y", "예비", [], "prospect")],
+      arrivals: new Map(), records: [],
+    });
+    assert.deepEqual(others.noClass, []);
+  });
+});
+
+describe("3-C 개별 수업·수업 반 없는 원생", () => {
+  const cancels = new Map();
+  const roster = buildDayRoster({
+    weekday: MON,
+    classes,
+    students: [...students, stu("f", "카타", [])],
+    arrivals: new Map([
+      ["a", arrival("present")],
+      ["e", arrival("present")],
+    ]),
+    records: [record("math", "a", "present")],
+    cancellations: cancels,
+    lessons: [
+      lesson("l2", "e", "16:00", { status: "late", lateMinutes: 5 }),
+      lesson("l1", "e", "15:00"),
+      // 반 있는 원생(a)의 개별 수업도 이 묶음에 나타난다(보강·같은 반 2회분)
+      lesson("l3", "a", "20:00", { billing: "extra", hasSessionDeduction: false }),
+    ],
+  });
+  it("그날 개별 수업은 시작 시각순으로 줄에 붙고, 반 원생의 개별 수업도 묶음에 들어온다", () => {
+    const byId = Object.fromEntries(roster.noClass.map((n) => [n.studentId, n]));
+    assert.deepEqual(byId.e.lessons.map((l) => l.id), ["l1", "l2"]);
+    assert.deepEqual(byId.a.lessons.map((l) => l.id), ["l3"]);
+    assert.equal(byId.a.arrival.status, "present");
+  });
+  it("등원 전 반 없는 재원생(f)도 보이고 arrival은 null", () => {
+    const f = roster.noClass.find((n) => n.studentId === "f");
+    assert.equal(f.arrival, null);
+    assert.deepEqual(f.lessons, []);
+  });
+  it("요약 — 반에도 있는 원생의 개별 수업 줄은 등원 기록 한 번만 센다(이중 집계 없음)", () => {
+    const s = summarizeDay(roster, ROSTER_FILTER_ALL);
+    // 등원: a(math)·e = 2, 기록 없음: f(반 없는 재원생) + b·d... 이 명단에서는 math/eng 반 원생 b·a를 센다
+    assert.equal(s.present, 2);
+    assert.equal(s.noRecord >= 1, true);
   });
 });
 
@@ -154,7 +203,8 @@ describe("3-B 하원·지각·휴강", () => {
     // 대상: eng(휴강) a·f, math a·b(c는 휴원·기록 없음이라 빠짐), prep g → 등원 a·f, 미등원 b, 하원 a, 기록 없음 g
     // 수업: math a 지각·b 없음(미등원), prep g 없음(등원 전) / eng 출석 f는 휴강이라 제외
     assert.deepEqual(summarizeDay(roster, ROSTER_FILTER_ALL), {
-      present: 2, absent: 1, departed: 1, noRecord: 1, classPresent: 0, classLate: 1, classAbsent: 0, unprocessed: 0,
+      // 3-C: 반 없는 재원생 "자차"(e, 등원 기록 없음)도 기록 없음에 들어와 2
+      present: 2, absent: 1, departed: 1, noRecord: 2, classPresent: 0, classLate: 1, classAbsent: 0, unprocessed: 0,
     });
     // 휴강 반에만 있는 원생이 기록이 없으면 "기록 없음"에 넣지 않는다
     const onlyCancelled = buildDayRoster({

@@ -10,8 +10,8 @@ import { normalizePermissionList } from "./permissions";
  * 오늘 버튼·취소는 알림 기록(`attendanceNotifications`)이 있어 남기지 않는다.
  */
 
-/** 3-B: 하원(`departure`)·휴강(`class_cancel`) 층 추가 */
-export type CorrectionLayer = "arrival" | "class" | "departure" | "class_cancel";
+/** 3-B: 하원(`departure`)·휴강(`class_cancel`) 층 추가, 3-C: 개별 수업(`lesson`) */
+export type CorrectionLayer = "arrival" | "class" | "departure" | "class_cancel" | "lesson";
 export type CorrectionAction = "create" | "update" | "delete" | "detail";
 /**
  * 3-B ★2: 오늘 지각 분만 바꾸기는 선생님 화면·반 상세에서도 이력을 남긴다.
@@ -48,6 +48,27 @@ export type DepartureState = { departed: true; leftAt: Timestamp | null };
 
 /** 이력에 남기는 휴강 상태(3-B) */
 export type ClassCancelState = { memo: string | null };
+
+/** 이력에 남기는 개별 수업 상태(3-C) */
+export type LessonState = {
+  status: "present" | "late";
+  lateMinutes: number | null;
+  startTime: string;
+  durationMinutes: number;
+  memo: string | null;
+};
+
+export function lessonStateOf(data: FirebaseFirestore.DocumentData | undefined): LessonState | null {
+  if (!data) return null;
+  const status = data.status === "late" ? "late" : "present";
+  return {
+    status,
+    lateMinutes: status === "late" && typeof data.lateMinutes === "number" ? data.lateMinutes : null,
+    startTime: str(data.startTime) ?? "",
+    durationMinutes: typeof data.durationMinutes === "number" ? data.durationMinutes : 0,
+    memo: str(data.memo),
+  };
+}
 
 function str(v: unknown): string | null {
   return typeof v === "string" && v ? v : null;
@@ -149,8 +170,10 @@ export type CorrectionEntry = {
   className: string | null;
   layer: CorrectionLayer;
   action: CorrectionAction;
-  before: ArrivalState | ClassState | DepartureState | ClassCancelState | null;
-  after: ArrivalState | ClassState | DepartureState | ClassCancelState | null;
+  before: ArrivalState | ClassState | DepartureState | ClassCancelState | LessonState | null;
+  after: ArrivalState | ClassState | DepartureState | ClassCancelState | LessonState | null;
+  /** 3-C 개별 수업 기록 id(layer lesson) */
+  lessonRecordId?: string;
   via: CorrectionVia;
   by: CorrectionActor;
 };
@@ -167,6 +190,7 @@ function entryData(e: CorrectionEntry) {
     action: e.action,
     before: e.before,
     after: e.after,
+    ...(e.lessonRecordId ? { lessonRecordId: e.lessonRecordId } : {}),
     via: e.via,
     byUid: e.by.byUid,
     byRole: e.by.byRole,

@@ -1,6 +1,7 @@
 "use client";
 
 import PortOne from "@portone/browser-sdk/v2";
+import { extraSessionDatesLabel } from "@/lib/academy/attendance-rules";
 import { getFirebaseAuth } from "@/lib/firebase/client-app";
 import { useState } from "react";
 
@@ -42,8 +43,9 @@ export function ParentSessionBalanceCard({
   const balance = sessionBalance ?? 0;
   const isLow = balance <= weeklySessionCount;
   const isNegative = balance < 0;
-  const extraCount = extraSessionDates.length;
+  // 3-C ★7: 초과 횟수 = max(0, −잔여) — 날짜 목록은 참고용(같은 날 두 번이면 날짜 두 번)
   const debtSessions = Math.max(0, -balance);
+  const extraCount = debtSessions;
   const monthlySessionCount = weeklySessionCount * 4;
   // 충전 결제 시 결제할 회차 수 — 권장 납부 금액과 동일한 산식(다음 4주 + 초과 부채)
   const chargeSessionCount = monthlySessionCount + debtSessions;
@@ -207,9 +209,11 @@ export function ParentSessionBalanceCard({
         ) : null}
         {extraCount > 0 ? (
           <p className="mt-1 text-[11px] text-red-600 dark:text-red-400">
-            초과 수업일:{" "}
-            {extraSessionDates.slice(-3).join(", ")}
-            {extraCount > 3 ? ` 외 ${extraCount - 3}건` : ""}
+            초과 수업 {extraCount}회
+            {extraSessionDates.length > 0 ? ` · ${extraSessionDatesLabel(extraSessionDates.slice(-3))}` : ""}
+            {extraCount > Math.min(3, extraSessionDates.length) && extraSessionDates.length > 0
+              ? ` 외 ${extraCount - Math.min(3, extraSessionDates.length)}회`
+              : ""}
           </p>
         ) : null}
       </div>

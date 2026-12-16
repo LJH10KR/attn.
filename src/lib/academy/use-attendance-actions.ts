@@ -7,6 +7,7 @@ import {
   attendanceActionMessage,
   attendanceCancelMessage,
   describeNotifyResult,
+  linkedAbsenceNote,
   type AttendanceActionResult,
   type AttendanceCancelResult,
   type DepartureResult,
@@ -14,6 +15,7 @@ import {
 import {
   ARRIVAL_STATUS_LABELS,
   CLASS_STATUS_LABELS,
+  type AbsenceReason,
   type AttendanceStatus,
   type ClassStatus,
 } from "@/lib/academy/attendance-rules";
@@ -36,8 +38,16 @@ export function useAttendanceActions(
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
   const markArrival = useCallback(
-    async (studentId: string, status: AttendanceStatus, via: ArrivalVia, date: string, studentName?: string) => {
-      if (!academyId) return;
+    async (
+      studentId: string,
+      status: AttendanceStatus,
+      via: ArrivalVia,
+      date: string,
+      studentName?: string,
+      /** 3-C 미등원 창에서 고른 사유·"그날 수업도 결석으로 기록" */
+      opts?: { reason?: AbsenceReason; classAbsences?: boolean },
+    ): Promise<string | null> => {
+      if (!academyId) return "학원 정보를 찾을 수 없습니다.";
       setBusyKey(`${studentId}:arrival:${status}`);
       const label = ARRIVAL_STATUS_LABELS[status];
       const who = studentName ? `${studentName} ` : "";
@@ -48,11 +58,16 @@ export function useAttendanceActions(
           status,
           via,
           date,
+          ...(status === "absent" && opts?.reason ? { reason: opts.reason } : {}),
+          ...(status === "absent" && opts?.classAbsences ? { classAbsences: true } : {}),
         });
         const data = res.data as AttendanceActionResult;
-        onDone(`${who}${attendanceActionMessage(label, data)}`, true, studentId, data);
+        onDone(`${who}${attendanceActionMessage(label, data)}${linkedAbsenceNote(data)}`, true, studentId, data);
+        return null;
       } catch (e) {
-        onDone(attendanceActionErrorMessage(e), false, studentId, null);
+        const message = attendanceActionErrorMessage(e);
+        onDone(message, false, studentId, null);
+        return message;
       } finally {
         setBusyKey(null);
       }

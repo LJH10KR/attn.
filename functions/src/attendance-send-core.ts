@@ -34,7 +34,9 @@ export type AttendanceSender = {
 export type AttendanceNotifyContext =
   | { context: "arrival" }
   | { context: "class"; classId: string; className: string }
-  | { context: "departure" };
+  | { context: "departure" }
+  /** 3-C 개별 수업 — 하루 10회 키 `lesson_{학원}_{원생}`(반 키와 따로, ★19) */
+  | { context: "lesson"; lessonRecordId: string; startTime: string; durationMinutes: number };
 
 /**
  * 전송 제한 방식
@@ -63,6 +65,7 @@ export function rateLimitRef(
     return db.doc(`_pushRateLimits/class_attendance_${academyId}_${ctx.classId}_${studentId}`);
   }
   if (ctx.context === "departure") return db.doc(`_pushRateLimits/departure_${academyId}_${studentId}`);
+  if (ctx.context === "lesson") return db.doc(`_pushRateLimits/lesson_${academyId}_${studentId}`);
   return db.doc(`_pushRateLimits/attendance_${academyId}_${studentId}`);
 }
 
@@ -108,6 +111,7 @@ async function claimSend(
 /** 벨 종류 — 학부모 벨 항목 `kind`(화면은 `body`만 씀) */
 function bellKindFor(notify: AttendanceNotifyContext, kind: AttendanceNotifyKind): string {
   if (notify.context === "departure") return "departure";
+  if (notify.context === "lesson") return kind === "late" ? "lesson_late" : "lesson_present";
   if (notify.context === "class") return kind === "late" ? "class_late" : kind === "absent" ? "class_absent" : "class_present";
   return kind === "absent" ? "attendance_absent" : "attendance_present";
 }
@@ -180,7 +184,14 @@ export async function sendStudentAttendanceNotificationCore(
   const contextFields =
     notify.context === "class"
       ? { context: "class" as const, classId: notify.classId, className: notify.className }
-      : { context: notify.context };
+      : notify.context === "lesson"
+        ? {
+          context: "lesson" as const,
+          lessonRecordId: notify.lessonRecordId,
+          startTime: notify.startTime,
+          durationMinutes: notify.durationMinutes,
+        }
+        : { context: notify.context };
   const lateFields = kind === "late" && params.lateMinutes ? { lateMinutes: params.lateMinutes } : {};
 
   const notifRef = await db.collection(`academies/${academyId}/attendanceNotifications`).add({

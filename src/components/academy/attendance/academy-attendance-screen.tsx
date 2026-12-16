@@ -11,6 +11,9 @@ import { AttendanceCorrectionsList } from "@/components/academy/attendance/atten
 import { AttendanceDetailSheet, type DetailClassContext } from "@/components/academy/attendance/attendance-detail-sheet";
 import { AttendanceLateDialog, type LateDialogTarget } from "@/components/academy/attendance/attendance-late-dialog";
 import { AttendanceSettingsSheet } from "@/components/academy/attendance/attendance-settings-sheet";
+import { ArrivalAbsentDialog } from "@/components/academy/attendance/arrival-absent-dialog";
+import { LessonEditDialog } from "@/components/academy/attendance/lesson-edit-dialog";
+import { LessonRecordDialog } from "@/components/academy/attendance/lesson-record-dialog";
 import {
   ClassAttendanceControls,
   type ClassAttendanceAction,
@@ -23,7 +26,14 @@ import { StudentDetailSheet, STUDENT_STATUS_BADGE_CLASS } from "@/components/aca
 import { useStudentDetailParam } from "@/components/academy/student-detail/use-student-detail-param";
 import { ModalPortal } from "@/components/ui/modal-portal";
 import { arrivalSummary, departureSummary, reasonLabel } from "@/lib/academy/attendance-labels";
-import { ATTENDANCE_BATCH_MAX, dateLabel, suggestLateMinutes, weekdayOfDate } from "@/lib/academy/attendance-rules";
+import {
+  ATTENDANCE_BATCH_MAX,
+  dateLabel,
+  lessonTimeLabel,
+  suggestLateMinutes,
+  weekdayOfDate,
+  type AbsenceReason,
+} from "@/lib/academy/attendance-rules";
 import {
   buildDayRoster,
   ROSTER_FILTER_ALL,
@@ -31,6 +41,8 @@ import {
   rosterFilterOptions,
   summarizeDay,
   type DayArrival,
+  type DayLesson,
+  type NoClassRow,
   type RosterRow,
   type RosterSection,
 } from "@/lib/academy/day-roster";
@@ -50,7 +62,9 @@ import {
   useDayCancellations,
   useDayClassRecords,
   useDayCorrections,
+  useDayLessons,
 } from "@/lib/academy/use-day-attendance";
+import { useLessonActions } from "@/lib/academy/use-lesson-actions";
 
 const WEEKDAY_KO = ["", "월", "화", "수", "목", "금", "토", "일"];
 const DAY_MS = 86_400_000;
@@ -80,6 +94,9 @@ function batchConfirmBody(action: BatchAction, past: boolean, date: string): str
 type DetailTarget = { studentId: string; classId: string | null };
 type BatchConfirm = { section: RosterSection; action: BatchAction; studentIds: string[] };
 type LateTarget = LateDialogTarget & { section: RosterSection };
+/** 3-C 미등원 처리 창 대상 */
+type AbsentTarget = { studentId: string; studentName: string; classCount: number | null; initialReason?: AbsenceReason };
+type LessonTarget = { studentId: string; studentName: string };
 
 /**
  * 수업 › 출결관리(3-A) — 날짜·반별 명단, 등원 + 반 출결, 지난 날짜 정정, 사유·코멘트, 일괄 처리, 그날 정정 기록.
@@ -107,6 +124,10 @@ export function AcademyAttendanceScreen() {
   const [lateTarget, setLateTarget] = useState<LateTarget | null>(null);
   const [cancelSheet, setCancelSheet] = useState<RosterSection | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [absentTarget, setAbsentTarget] = useState<AbsentTarget | null>(null);
+  const [lessonTarget, setLessonTarget] = useState<LessonTarget | null>(null);
+  const [lessonCancel, setLessonCancel] = useState<{ lesson: DayLesson; studentName: string } | null>(null);
+  const [lessonEdit, setLessonEdit] = useState<{ lesson: DayLesson; studentName: string } | null>(null);
   const studentDetail = useStudentDetailParam();
 
   const enabled = permissions.can("lessons.attendance");
@@ -115,10 +136,12 @@ export function AcademyAttendanceScreen() {
   const arrivals = useDayArrivals(academyId, date, enabled, retry);
   const records = useDayClassRecords(academyId, date, enabled, retry);
   const cancellations = useDayCancellations(academyId, date, enabled, retry);
+  const dayLessons = useDayLessons(academyId, date, enabled, retry);
   const corrections = useDayCorrections(academyId, date, enabled, retry);
   const loaded =
-    !classesState.loading && students.loaded && arrivals.loaded && records.loaded && cancellations.loaded;
-  const loadError = classesState.error ?? students.error ?? arrivals.error ?? records.error ?? cancellations.error;
+    !classesState.loading && students.loaded && arrivals.loaded && records.loaded && cancellations.loaded && dayLessons.loaded;
+  const loadError =
+    classesState.error ?? students.error ?? arrivals.error ?? records.error ?? cancellations.error ?? dayLessons.error;
 
   const roster = useMemo(
     () =>
@@ -129,8 +152,9 @@ export function AcademyAttendanceScreen() {
         arrivals: arrivals.data,
         records: records.data,
         cancellations: cancellations.data,
+        lessons: dayLessons.data,
       }),
-    [weekday, classesState.classes, students.data, arrivals.data, records.data, cancellations.data],
+    [weekday, classesState.classes, students.data, arrivals.data, records.data, cancellations.data, dayLessons.data],
   );
   const filterOptions = useMemo(() => rosterFilterOptions(roster), [roster]);
   // 날짜를 바꿨는데 고른 반이 그날 목록에 없으면 전체로
@@ -159,12 +183,50 @@ export function AcademyAttendanceScreen() {
 
   const recordsOf = useCallback(
     (studentId: string): KnownClassRecord[] =>
-      records.data.filter((r) => r.studentId === studentId).map((r) => ({ className: r.className, status: r.status })),
+      records.data
+        .filter((r) => r.studentId === studentId)
+        .map((r) => ({ className: r.className, status: r.status, withArrival: r.withArrival })),
     [records.data],
   );
 
   const pastOutcome = (o: CallOutcome, okText: string) =>
     setNotice(o.ok ? { text: o.changed ? okText : "바뀐 내용이 없습니다.", ok: true } : { text: o.message, ok: false });
+
+  /** 3-C 그날 수업이 있는 반 수(미등원 창 체크 문구) — 지금 반 · 종강 아님 · 휴강 아님 · 그날 그 반 출결 없음 */
+  const absentClassCount = useCallback(
+    (studentId: string) =>
+      roster.sections.filter(
+        (s) =>
+          s.kind === "lesson" &&
+          !s.cancellation &&
+          s.rows.some((r) => r.studentId === studentId && r.isMember && !r.record),
+      ).length,
+    [roster.sections],
+  );
+  const openAbsent = (studentId: string, studentName: string) =>
+    setAbsentTarget({ studentId, studentName, classCount: absentClassCount(studentId) });
+
+  /** 미등원 창 제출 — 오늘 = 기록 함수(알림 1건), 지난 날짜 = 정정 함수(알림 없음). 실패 문구는 창 안에 */
+  const submitAbsent = async (t: AbsentTarget, v: { reason: AbsenceReason; classAbsences: boolean }): Promise<string | null> => {
+    setNotice(null);
+    if (!past) {
+      const m = await actions.markArrival(t.studentId, "absent", "attendance_screen", date, t.studentName, v);
+      if (m === null) setAbsentTarget(null);
+      return m;
+    }
+    const o = await fixes.correctArrival({
+      studentId: t.studentId, date, status: "absent", reason: v.reason, classAbsences: v.classAbsences, via: "attendance_screen",
+    });
+    if (!o.ok) return o.message;
+    setAbsentTarget(null);
+    setNotice({
+      text: `${t.studentName} ${dateLabel(date)} 미등원으로 정정했습니다.${
+        (o.classAbsences ?? 0) > 0 ? ` 그날 수업 ${o.classAbsences}개도 결석으로 기록했습니다.` : ""
+      }`,
+      ok: true,
+    });
+    return null;
+  };
 
   const onRowAction = async (section: RosterSection, row: RosterRow, action: ClassAttendanceAction) => {
     if (action.kind === "cancel_class") {
@@ -243,6 +305,39 @@ export function AcademyAttendanceScreen() {
       `${t.studentName} ${t.className} 지각 ${minutes}분으로 정정했습니다.`,
     );
     setPastBusy(null);
+  };
+
+  /** 수업 반 없는 원생 줄의 [등원] */
+  const onNoClassArrive = async (n: NoClassRow) => {
+    setNotice(null);
+    if (!past) {
+      await actions.markArrival(n.studentId, "present", "attendance_screen", date, n.name);
+      return;
+    }
+    setPastBusy(`${n.studentId}:arrival:present`);
+    pastOutcome(
+      await fixes.correctArrival({ studentId: n.studentId, date, status: "present", via: "attendance_screen" }),
+      `${n.name} ${dateLabel(date)} 등원으로 정정했습니다.`,
+    );
+    setPastBusy(null);
+  };
+
+  const lessonActions = useLessonActions(academyId);
+  const confirmLessonCancel = async () => {
+    const t = lessonCancel;
+    if (!t) return;
+    const o = await lessonActions.cancel({ lessonRecordId: t.lesson.id, date, via: "attendance_screen" });
+    setLessonCancel(null);
+    setNotice(
+      o.ok
+        ? {
+          text: `${t.studentName} 수업 기록(${lessonTimeLabel(t.lesson.startTime, t.lesson.durationMinutes)})을 ${past ? "지웠습니다" : "취소했습니다"}.${
+            t.lesson.hasSessionDeduction ? " 회차 1회를 되돌렸습니다." : ""
+          }`,
+          ok: true,
+        }
+        : { text: o.message, ok: false },
+    );
   };
 
   const confirmCancel = async (): Promise<string | null> => {
@@ -471,28 +566,24 @@ export function AcademyAttendanceScreen() {
             />
           ))}
           {showNoClass && roster.noClass.length > 0 ? (
-            <section aria-label="수업 반 없는 등원 원생">
+            <section aria-label="수업 반 없는 원생 · 개별 수업">
               <h3 className="mb-2 px-1 text-sm font-semibold text-foreground">
-                수업 반 없는 원생 <span className="text-xs font-normal text-neutral-500">{roster.noClass.length}명</span>
+                수업 반 없는 원생 · 개별 수업{" "}
+                <span className="text-xs font-normal text-neutral-500">{roster.noClass.length}명</span>
               </h3>
               <ul className="glass-card divide-y divide-neutral-200/70">
                 {roster.noClass.map((n) => (
-                  <li key={n.studentId}>
-                    <button
-                      type="button"
-                      onClick={() => setDetail({ studentId: n.studentId, classId: null })}
-                      className="flex w-full items-center gap-2 px-3 py-2.5 text-left"
-                    >
-                      <span className="min-w-0 truncate text-sm font-medium text-foreground">{n.name}</span>
-                      <span className="shrink-0 text-[11px] text-neutral-500">{n.gradeLabel}</span>
-                      <span className="ml-auto shrink-0 text-right text-[11px] text-neutral-600">
-                        {arrivalSummary(n.arrival)}
-                        {n.arrival.status === "present" ? (
-                          <span className="block text-[10px] text-neutral-500">{departureSummary(n.arrival)}</span>
-                        ) : null}
-                      </span>
-                    </button>
-                  </li>
+                  <NoClassItem
+                    key={n.studentId}
+                    row={n}
+                    busy={anyBusy || pastBusy !== null}
+                    onOpenDetail={() => setDetail({ studentId: n.studentId, classId: null })}
+                    onArrive={() => void onNoClassArrive(n)}
+                    onAbsent={() => openAbsent(n.studentId, n.name)}
+                    onLesson={() => setLessonTarget({ studentId: n.studentId, studentName: n.name })}
+                    onCancelLesson={(lesson) => setLessonCancel({ lesson, studentName: n.name })}
+                    onEditLesson={(lesson) => setLessonEdit({ lesson, studentName: n.name })}
+                  />
                 ))}
               </ul>
             </section>
@@ -565,6 +656,7 @@ export function AcademyAttendanceScreen() {
           mode={mode}
           student={detailRow.student}
           arrival={detailRow.arrival}
+          classAbsentCount={absentClassCount(detail.studentId)}
           classCtx={detailRow.classCtx}
           knownClassRecords={recordsOf(detail.studentId)}
           lastCorrection={corrections.data.find((c) => c.studentId === detail.studentId) ?? null}
@@ -575,6 +667,76 @@ export function AcademyAttendanceScreen() {
             studentDetail.open(id);
           }}
           onCloseAction={() => setDetail(null)}
+        />
+      ) : null}
+
+      {absentTarget ? (
+        <ArrivalAbsentDialog
+          key={absentTarget.studentId}
+          studentName={absentTarget.studentName}
+          date={date}
+          past={past}
+          classCount={absentTarget.classCount}
+          initialReason={absentTarget.initialReason}
+          onSubmitAction={(v) => submitAbsent(absentTarget, v)}
+          onCloseAction={() => setAbsentTarget(null)}
+        />
+      ) : null}
+
+      {lessonTarget ? (
+        <LessonRecordDialog
+          key={lessonTarget.studentId}
+          academyId={academyId}
+          student={{
+            id: lessonTarget.studentId,
+            name: lessonTarget.studentName,
+            sessionBased: studentById.get(lessonTarget.studentId)?.weeklySessionCount != null,
+            sessionBalance: studentById.get(lessonTarget.studentId)?.sessionBalance ?? null,
+          }}
+          initialDate={date}
+          dateEditable={false}
+          arrivalStatus={
+            arrivals.loaded ? (arrivals.data.get(lessonTarget.studentId)?.status ?? null) : undefined
+          }
+          via="attendance_screen"
+          onRecordedAction={(text) => setNotice({ text, ok: true })}
+          onCloseAction={() => setLessonTarget(null)}
+        />
+      ) : null}
+
+      {lessonEdit ? (
+        <LessonEditDialog
+          academyId={academyId}
+          studentName={lessonEdit.studentName}
+          lesson={{
+            id: lessonEdit.lesson.id,
+            date,
+            startTime: lessonEdit.lesson.startTime,
+            durationMinutes: lessonEdit.lesson.durationMinutes,
+            status: lessonEdit.lesson.status,
+            lateMinutes: lessonEdit.lesson.lateMinutes,
+            memo: lessonEdit.lesson.memo,
+            billing: lessonEdit.lesson.billing,
+            hasSessionDeduction: lessonEdit.lesson.hasSessionDeduction,
+          }}
+          via="attendance_screen"
+          onDoneAction={(text) => setNotice({ text, ok: true })}
+          onCloseAction={() => setLessonEdit(null)}
+        />
+      ) : null}
+
+      {lessonCancel ? (
+        <ConfirmSheet
+          title={`${lessonCancel.studentName} 수업 기록을 ${past ? "지울까요" : "취소할까요"}?`}
+          body={
+            past
+              ? "지난 날짜 정정이에요. 학부모 알림은 가지 않고 정정 기록이 남습니다."
+              : "학부모에게 취소 알림이 갑니다(출결 설정에서 끈 알림은 기록만 남습니다)."
+          }
+          confirmLabel={past ? "지우기" : "기록 취소"}
+          busy={lessonActions.busy}
+          onConfirm={() => void confirmLessonCancel()}
+          onClose={() => setLessonCancel(null)}
         />
       ) : null}
 
@@ -613,7 +775,8 @@ export function AcademyAttendanceScreen() {
           classExists={cancelSheet.cls !== null}
           classEnded={cancelSheet.cls === null || cancelSheet.cls.status === "ended"}
           hasLesson={cancelSheet.kind === "lesson"}
-          recordCount={cancelSheet.rows.filter((r) => r.record).length}
+          recordCount={cancelSheet.rows.filter((r) => r.record && !r.record.withArrival).length}
+          linkedCount={cancelSheet.rows.filter((r) => r.record?.withArrival).length}
           cancellation={roster.sections.find((s) => s.classId === cancelSheet.classId)?.cancellation ?? null}
           onSubmitAction={async (p) => {
             setNotice(null);
@@ -651,6 +814,111 @@ export function AcademyAttendanceScreen() {
         />
       ) : null}
     </div>
+  );
+}
+
+/**
+ * 3-C "수업 반 없는 원생 · 개별 수업" 한 줄 — 이름·등원 상태, [등원][미등원][수업 기록], 그날 개별 수업 줄(시간·길이·상태·회차 −1·✕).
+ * 줄 머리를 누르면 상세 시트. 반이 있는 원생도 그날 개별 수업이 있으면 이 묶음에 나타난다(그 줄엔 개별 수업만).
+ */
+function NoClassItem({
+  row,
+  busy,
+  onOpenDetail,
+  onArrive,
+  onAbsent,
+  onLesson,
+  onCancelLesson,
+  onEditLesson,
+}: {
+  row: NoClassRow;
+  busy: boolean;
+  onOpenDetail: () => void;
+  onArrive: () => void;
+  onAbsent: () => void;
+  onLesson: () => void;
+  onCancelLesson: (lesson: DayLesson) => void;
+  onEditLesson: (lesson: DayLesson) => void;
+}) {
+  const a = row.arrival;
+  const btn = (on: boolean, tone: string) =>
+    `rounded-[8px] border px-2.5 py-1.5 text-[11px] font-medium disabled:opacity-50 ${
+      on ? tone : "border-neutral-300/80 bg-white text-neutral-800"
+    }`;
+  return (
+    <li>
+      <button type="button" onClick={onOpenDetail} className="flex w-full items-center gap-2 px-3 pt-2.5 text-left">
+        <span className="min-w-0 truncate text-sm font-medium text-foreground">{row.name}</span>
+        <span className="shrink-0 text-[11px] text-neutral-500">{row.gradeLabel}</span>
+        <span className="ml-auto shrink-0 text-right text-[11px] text-neutral-600">
+          {arrivalSummary(a)}
+          {a?.status === "present" ? (
+            <span className="block text-[10px] text-neutral-500">{departureSummary(a)}</span>
+          ) : null}
+        </span>
+      </button>
+      <div className="flex flex-wrap gap-1.5 px-3 pb-2.5 pt-1.5">
+        <button
+          type="button"
+          aria-pressed={a?.status === "present"}
+          disabled={busy || a?.status === "present"}
+          onClick={onArrive}
+          className={btn(a?.status === "present", "border-emerald-600 bg-emerald-600 text-white")}
+        >
+          등원
+        </button>
+        <button
+          type="button"
+          aria-pressed={a?.status === "absent"}
+          disabled={busy || a?.status === "absent"}
+          onClick={onAbsent}
+          className={btn(a?.status === "absent", "border-neutral-700 bg-neutral-700 text-white")}
+        >
+          미등원
+        </button>
+        <button
+          type="button"
+          disabled={busy || a?.status === "absent"}
+          onClick={onLesson}
+          className="rounded-[8px] border border-violet-300 bg-violet-50 px-2.5 py-1.5 text-[11px] font-medium text-violet-800 disabled:opacity-40"
+        >
+          수업 기록
+        </button>
+      </div>
+      {row.lessons.length > 0 ? (
+        <ul className="space-y-1 px-3 pb-2.5">
+          {row.lessons.map((l) => (
+            <li key={l.id} className="flex items-center gap-1.5 rounded-lg bg-white/60 px-2.5 py-1.5 text-[11px] text-neutral-700">
+              <button
+                type="button"
+                onClick={() => onEditLesson(l)}
+                aria-label="수업 기록 고치기"
+                className="min-w-0 flex-1 break-keep text-left"
+              >
+                <span className="font-medium text-foreground">{lessonTimeLabel(l.startTime, l.durationMinutes)}</span>
+                {" · "}
+                {l.durationMinutes}분 · {l.status === "late" ? `지각${l.lateMinutes ? ` ${l.lateMinutes}분` : ""}` : "출석"}
+                {l.billing === "extra" ? (
+                  <span className="ml-1 text-sky-700">추가 수업</span>
+                ) : l.hasSessionDeduction ? (
+                  <span className="ml-1 text-violet-700">회차 −1</span>
+                ) : null}
+                {l.corrected ? <span className="ml-1 text-sky-700">정정됨</span> : null}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onCancelLesson(l)}
+                aria-label="수업 기록 취소"
+                className="shrink-0 rounded-full px-1.5 py-0.5 text-neutral-500 disabled:opacity-40"
+              >
+                ✕
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </li>
   );
 }
 
@@ -788,6 +1056,7 @@ function RosterSectionView({
                 }
                 record={row.record?.status}
                 lateMinutes={row.record?.lateMinutes ?? null}
+                deducted={row.record?.hasSessionDeduction === true}
                 stateError={false}
                 allowArrive
                 allowDepart={mode === "today"}
@@ -821,6 +1090,9 @@ function RowChips({ row, mode, cancelled }: { row: RosterRow; mode: "today" | "p
   if (row.record?.status === "absent" && row.record.reason && row.record.reason !== "general") {
     chips.push({ text: `결석 사유 ${reasonLabel(row.record.reason)}`, cls: "text-amber-800" });
   }
+  // 3-C 회차 자동 차감 표시(C9) — 그 줄의 반 출결로 회차 1회가 차감됨
+  if (row.record?.hasSessionDeduction) chips.push({ text: "회차 −1", cls: "text-violet-700 font-medium" });
+  if (row.record?.withArrival) chips.push({ text: "미등원에 딸린 결석", cls: "text-neutral-500" });
   if (row.arrival?.note) chips.push({ text: `메모 ${row.arrival.note}`, cls: "text-neutral-600" });
   if (row.record?.comment) chips.push({ text: `💬 ${row.record.comment}`, cls: "text-neutral-600" });
   if (row.arrival?.corrected || row.record?.corrected) chips.push({ text: "정정됨", cls: "text-sky-800" });

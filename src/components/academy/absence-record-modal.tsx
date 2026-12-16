@@ -21,19 +21,21 @@ import {
   seoulDateString,
 } from "@/lib/academy/attendance-records";
 import { SlideSwitch } from "@/components/ui/slide-switch";
+import { ARRIVAL_ABSENCE_SCHEDULE_HINT, SESSION_REASON_HINT } from "@/lib/academy/attendance-rules";
 import { useBodyScrollLock } from "@/lib/ui/use-body-scroll-lock";
 
 const inputClass =
   "min-w-0 w-full rounded-2xl border border-neutral-300/60 bg-white/50 dark:border-white/12 dark:bg-white/[0.08] px-3 py-2 text-sm text-foreground shadow-inner outline-none focus:border-[#4a90e2]/50 focus:bg-white/70";
 
 const REASON_HINTS: Record<AbsenceReason, string> = {
-  general: "학생·가정 사정 등 기타 사유의 결석입니다. 원비 차감 대상이 아닙니다.",
-  illness: "전염성 질병 등으로 학원이 등원을 제한한 결석입니다. 원비 차감 대상으로 표시됩니다.",
-  academy: "휴원 등 학원 사정으로 수업이 없었던 날입니다. 원비 차감 대상으로 표시됩니다.",
+  general: "학생·가정 사정 등 기타 사유의 결석입니다. 월정액 원비 차감 대상이 아니고, 회차제는 수업마다 1회 차감됩니다.",
+  illness: "전염성 질병 등으로 학원이 등원을 제한한 결석입니다. 월정액 원비 차감 대상으로 표시되고, 회차제는 차감하지 않습니다.",
+  academy: "휴원 등 학원 사정으로 수업이 없었던 날입니다. 월정액 원비 차감 대상으로 표시되고, 회차제는 차감하지 않습니다.",
 };
 
 type RecordAbsencesResult = {
   recordedCount?: number;
+  classAbsences?: number;
   notification?: Parameters<typeof describeNotifyResult>[0];
 };
 
@@ -69,6 +71,8 @@ export function AbsenceRecordModal({
   const [excluded, setExcluded] = useState<Set<string>>(() => new Set());
   const [note, setNote] = useState(initialNote);
   const [notifyParent, setNotifyParent] = useState(!initialDate);
+  // 3-C C2-b "그날 수업도 결석으로 기록"(기본 체크) — 기간(앞으로의 날짜 포함)의 지금 시간표 기준
+  const [classAbsences, setClassAbsences] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
@@ -129,13 +133,14 @@ export function AbsenceRecordModal({
         reason,
         note: note.trim(),
         notifyParent,
+        classAbsences,
       });
       const data = (res.data ?? {}) as RecordAbsencesResult;
       const count = data.recordedCount ?? selectedDates.length;
       onSaved(
-        `${studentName} 결석 ${count}일(${ABSENCE_REASON_LABELS[reason]})을 기록했습니다.${describeNotifyResult(
-          data.notification ?? null,
-        )}`,
+        `${studentName} 결석 ${count}일(${ABSENCE_REASON_LABELS[reason]})을 기록했습니다.${
+          (data.classAbsences ?? 0) > 0 ? ` 그날 수업 결석 ${data.classAbsences}건도 함께 기록했습니다.` : ""
+        }${describeNotifyResult(data.notification ?? null)}`,
       );
     } catch (e) {
       setError(
@@ -195,6 +200,23 @@ export function AbsenceRecordModal({
               ))}
             </div>
             <p className="mt-1.5 text-[11px] text-neutral-500">{REASON_HINTS[reason]}</p>
+            <p className="mt-1 break-keep text-[11px] text-neutral-500">{SESSION_REASON_HINT}</p>
+          </section>
+
+          <section>
+            <label className="flex items-start gap-2 text-xs text-neutral-800">
+              <input
+                type="checkbox"
+                checked={classAbsences}
+                disabled={busy}
+                onChange={(e) => setClassAbsences(e.target.checked)}
+                className="mt-0.5 h-4 w-4 shrink-0"
+              />
+              <span className="break-keep">그날 수업도 결석으로 기록</span>
+            </label>
+            {classAbsences ? (
+              <p className="mt-1 break-keep pl-6 text-[11px] text-neutral-500">{ARRIVAL_ABSENCE_SCHEDULE_HINT}</p>
+            ) : null}
           </section>
 
           {initialDate ? (

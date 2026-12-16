@@ -205,7 +205,7 @@ export function useClassTodayAttendance(params: {
 }
 
 /** 그날 이 학생의 반 출결 한 건 */
-export type StudentClassRecord = { classId: string; className: string; status: ClassStatus };
+export type StudentClassRecord = { classId: string; className: string; status: ClassStatus; withArrival?: boolean };
 
 /**
  * 학생 한 명의 오늘 등원 기록(+ 그날 반 출결) 구독 — 학생 상세 시트 "오늘" 줄(2-J 등원 취소).
@@ -262,6 +262,7 @@ export function useStudentTodayArrival(params: {
             classId: String(d.get("classId") ?? ""),
             className: typeof d.get("className") === "string" && d.get("className") ? d.get("className") : "반",
             status: classStatusOf(d.get("status")),
+            withArrival: d.get("status") === "absent" && d.get("withArrival") === true,
           })),
         );
         setClassRecordsLoading(false);

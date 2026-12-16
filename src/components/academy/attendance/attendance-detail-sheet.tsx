@@ -6,6 +6,7 @@ import {
   type AttendanceCancelTarget,
   type KnownClassRecord,
 } from "@/components/academy/attendance/attendance-cancel-dialog";
+import { ArrivalAbsentDialog } from "@/components/academy/attendance/arrival-absent-dialog";
 import { AttendanceLateDialog, type LateDialogTarget } from "@/components/academy/attendance/attendance-late-dialog";
 import { ModalPortal } from "@/components/ui/modal-portal";
 import { arrivalSummary, arrivalTimeInput, departureSummary, leftTimeInput } from "@/lib/academy/attendance-labels";
@@ -17,6 +18,7 @@ import {
   classAttendanceBlock,
   dateLabel,
   formatSeoulHHmm,
+  SESSION_REASON_HINT,
   suggestLateMinutes,
   type AbsenceReason,
   type AttendanceStatus,
@@ -70,6 +72,7 @@ export function AttendanceDetailSheet({
   mode,
   student,
   arrival,
+  classAbsentCount,
   classCtx,
   knownClassRecords,
   lastCorrection,
@@ -82,6 +85,8 @@ export function AttendanceDetailSheet({
   mode: "today" | "past";
   student: { id: string; name: string; active: boolean };
   arrival: DayArrival | null | undefined;
+  /** 3-C 미등원 창 체크 문구용 — 그날 수업 있는 반 수 */
+  classAbsentCount: number;
   classCtx: DetailClassContext | null;
   /** 그날 이 원생의 모든 반 출결(등원 → 미등원·지우기 미리 확인) */
   knownClassRecords: KnownClassRecord[];
@@ -96,6 +101,7 @@ export function AttendanceDetailSheet({
   const [time, setTime] = useState(arrivalTimeInput(arrival));
   const [leftTime, setLeftTime] = useState(leftTimeInput(arrival));
   const [lateTarget, setLateTarget] = useState<LateDialogTarget | null>(null);
+  const [absentOpen, setAbsentOpen] = useState(false);
   const [note, setNote] = useState(arrival?.note ?? "");
   const [comment, setComment] = useState(classCtx?.record?.comment ?? "");
 
@@ -128,8 +134,33 @@ export function AttendanceDetailSheet({
   const nowHHmm = past ? undefined : formatSeoulHHmm(new Date());
 
   // ── 등원 기록 ──
+  /** 3-C 미등원은 사유·"그날 수업도 결석으로 기록"을 고르는 창을 거친다 */
+  const submitAbsent = async (v: { reason: AbsenceReason; classAbsences: boolean }): Promise<string | null> => {
+    setMessage(null);
+    if (!past) {
+      const m = await actions.markArrival(student.id, "absent", "attendance_screen", date, who, v);
+      if (m === null) setAbsentOpen(false);
+      return m;
+    }
+    const o = await fixes.correctArrival({
+      studentId: student.id, date, status: "absent", reason: v.reason, classAbsences: v.classAbsences, via: "attendance_screen",
+    });
+    if (!o.ok) return o.message;
+    setAbsentOpen(false);
+    show(
+      `${who} ${dateLabel(date)} 등원 기록을 미등원으로 정정했습니다.${
+        (o.classAbsences ?? 0) > 0 ? ` 그날 수업 ${o.classAbsences}개도 결석으로 기록했습니다.` : ""
+      }`,
+      true,
+    );
+    return null;
+  };
   const setArrival = async (status: AttendanceStatus) => {
     setMessage(null);
+    if (status === "absent") {
+      setAbsentOpen(true);
+      return;
+    }
     if (!past) {
       await actions.markArrival(student.id, status, "attendance_screen", date, who);
       return;
@@ -204,16 +235,20 @@ export function AttendanceDetailSheet({
 
   // ── 반 출결 ──
   const record = classCtx?.record ?? null;
-  const rawClassBlock = classCtx
-    ? classAttendanceBlock({
-        studentActive: past ? true : student.active,
-        isMember: true,
-        classEnded: past ? false : classCtx.classEnded,
-        hasLessonToday: past ? true : classCtx.hasLesson,
-        arrival: arrival === undefined ? { status: "present", billed: false } : arrival,
-        classCancelled: classCtx.cancelled,
-      })
-    : null;
+  /** 3-C ★21: 미등원 날에도 결석은 기록할 수 있어 막는 이유가 기록할 상태에 따라 다르다 */
+  const blockFor = (next: "present" | "late" | "absent") =>
+    classCtx
+      ? classAttendanceBlock({
+          studentActive: past ? true : student.active,
+          isMember: true,
+          classEnded: past ? false : classCtx.classEnded,
+          hasLessonToday: past ? true : classCtx.hasLesson,
+          arrival: arrival === undefined ? { status: "present", billed: false } : arrival,
+          classCancelled: classCtx.cancelled,
+          next,
+        })
+      : null;
+  const rawClassBlock = blockFor("present");
   const classBlockLabel =
     classCtx?.classDeleted && (!past || !record)
       ? "삭제된 반"
@@ -445,6 +480,7 @@ export function AttendanceDetailSheet({
               {arrival?.status === "absent" ? (
                 <div className="mt-3">
                   <p className="mb-1.5 text-[11px] text-neutral-600">미등원 사유</p>
+                  <p className="mb-1.5 break-keep text-[11px] text-neutral-500">{SESSION_REASON_HINT}</p>
                   <div className="flex flex-wrap gap-1.5">
                     {ABSENCE_REASONS.map((r) => (
                       <button
@@ -548,11 +584,7 @@ export function AttendanceDetailSheet({
                       key={st}
                       type="button"
                       aria-pressed={record?.status === st}
-                      disabled={
-                        busy ||
-                        Boolean(record?.hasSessionDeduction) ||
-                        (record?.status !== st && Boolean(classBlockLabel))
-                      }
+                      disabled={busy || (record?.status !== st && Boolean(blockFor(st)))}
                       onClick={() => {
                         if (st === "late") openLate();
                         else if (record?.status !== st) void setClass(st);
@@ -571,7 +603,7 @@ export function AttendanceDetailSheet({
                   <button
                     type="button"
                     aria-pressed={!record}
-                    disabled={busy || Boolean(record?.hasSessionDeduction)}
+                    disabled={busy}
                     onClick={() => record && clearClass()}
                     className={segBtn(!record, "gray")}
                   >
@@ -589,7 +621,12 @@ export function AttendanceDetailSheet({
                   </p>
                 ) : null}
                 {record?.hasSessionDeduction ? (
-                  <p className="mt-2 text-[11px] text-neutral-500">회차 차감이 연결된 기록이라 정정할 수 없습니다.</p>
+                  <p className="mt-2 text-[11px] font-medium text-violet-700">
+                    회차 −1 <span className="font-normal text-neutral-500">· 상태·사유를 바꾸면 회차가 자동으로 되돌려지거나 다시 차감됩니다.</span>
+                  </p>
+                ) : null}
+                {record?.withArrival ? (
+                  <p className="mt-1 text-[11px] text-neutral-500">미등원에 딸린 결석 — 미등원 사유를 따라가고, 미등원을 지우면 함께 지워집니다.</p>
                 ) : null}
                 {record?.status === "absent" ? (
                   <div className="mt-3">
@@ -602,7 +639,7 @@ export function AttendanceDetailSheet({
                             key={r}
                             type="button"
                             aria-pressed={cur === r}
-                            disabled={busy || cur === r || record.hasSessionDeduction}
+                            disabled={busy || cur === r}
                             onClick={() => void saveClassDetails({ reason: r })}
                             className={chip(cur === r)}
                           >
@@ -611,6 +648,7 @@ export function AttendanceDetailSheet({
                         );
                       })}
                     </div>
+                    <p className="mt-1.5 break-keep text-[11px] text-neutral-500">{SESSION_REASON_HINT}</p>
                   </div>
                 ) : null}
                 {record ? (
@@ -657,6 +695,17 @@ export function AttendanceDetailSheet({
           target={cancelTarget}
           onConfirmAction={confirmCancel}
           onCloseAction={() => setCancelTarget(null)}
+        />
+      ) : null}
+
+      {absentOpen ? (
+        <ArrivalAbsentDialog
+          studentName={who}
+          date={date}
+          past={past}
+          classCount={classAbsentCount}
+          onSubmitAction={submitAbsent}
+          onCloseAction={() => setAbsentOpen(false)}
         />
       ) : null}
 

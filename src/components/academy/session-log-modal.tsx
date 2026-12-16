@@ -1,30 +1,15 @@
-import {
-  arrayRemove,
-  collection,
-  doc,
-  getDocs,
-  increment,
-  orderBy,
-  query,
-  serverTimestamp,
-  Timestamp,
-  where,
-  writeBatch,
-} from "firebase/firestore";
+import { collection, getDocs, orderBy, query, Timestamp, where } from "firebase/firestore";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { isAutoSessionLog, sessionLogTitle, toSessionLogRow, type StudentSessionLogRow } from "@/lib/academy/student-detail/billing-source";
+import { callStudentSessions } from "@/lib/academy/use-lesson-actions";
 import { academyStudentSessionLogsPath } from "@/lib/firebase/attn-schema";
-import { getFirebaseAuth, getFirebaseDb } from "@/lib/firebase/client-app";
+import { getFirebaseDb } from "@/lib/firebase/client-app";
 import { useBodyScrollLock } from "@/lib/ui/use-body-scroll-lock";
 
 const PAGE_SIZE = 15;
 
-type LogEntry = {
-  id: string;
-  recordedAt: Date;
-  recordedByUid: string;
-  wasExtra: boolean;
-};
+type LogEntry = StudentSessionLogRow & { recordedAt: Date };
 
 function nowKST(): { year: number; month: number } {
   const parts = new Intl.DateTimeFormat("ko-KR", {
@@ -60,10 +45,6 @@ function fmtLogDate(date: Date): string {
   return `${g("month")}.${g("day")} (${g("weekday")}) ${g("hour")}:${g("minute")}`;
 }
 
-function dateStrKST(date: Date): string {
-  return date.toLocaleDateString("en-CA", { timeZone: "Asia/Seoul" });
-}
-
 function buildPageNums(total: number, cur: number): (number | "…")[] {
   if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
   const show = new Set([
@@ -84,12 +65,15 @@ export function SessionLogModal({
   academyId,
   studentId,
   studentName,
+  canCancel,
   onClose,
   onCancelled,
 }: {
   academyId: string;
   studentId: string;
   studentName: string;
+  /** 3-C 회차 쓰기 권한(원장·출결·청구서) — 없으면 취소 버튼을 숨긴다 */
+  canCancel: boolean;
   onClose: () => void;
   onCancelled: () => void;
 }) {
@@ -133,17 +117,8 @@ export function SessionLogModal({
       );
       setLogs(
         snap.docs.map((d) => {
-          const data = d.data() as {
-            recordedAt: Timestamp;
-            recordedByUid: string;
-            wasExtra: boolean;
-          };
-          return {
-            id: d.id,
-            recordedAt: data.recordedAt.toDate(),
-            recordedByUid: String(data.recordedByUid ?? ""),
-            wasExtra: Boolean(data.wasExtra),
-          };
+          const row = toSessionLogRow(d.id, (k) => d.get(k));
+          return { ...row, recordedAt: (d.get("recordedAt") as Timestamp).toDate() };
         }),
       );
       setPage(1);
@@ -180,28 +155,17 @@ export function SessionLogModal({
   const cancelLog = useCallback(
     async (log: LogEntry) => {
       setCancelBusy(true);
-      try {
-        const db = getFirebaseDb();
-        if (!getFirebaseAuth().currentUser?.uid) throw new Error("로그인 상태를 확인해 주세요.");
-        const batch = writeBatch(db);
-        batch.delete(doc(db, academyStudentSessionLogsPath(academyId, studentId), log.id));
-        const updates: Record<string, unknown> = {
-          sessionBalance: increment(1),
-          updatedAt: serverTimestamp(),
-        };
-        if (log.wasExtra) {
-          updates.extraSessionDates = arrayRemove(dateStrKST(log.recordedAt));
-        }
-        batch.update(doc(db, "academies", academyId, "students", studentId), updates);
-        await batch.commit();
-        setConfirmId(null);
-        setLogs((prev) => prev.filter((l) => l.id !== log.id));
-        onCancelled();
-      } catch (e) {
-        setError(e instanceof Error ? e.message : "취소에 실패했습니다.");
-      } finally {
-        setCancelBusy(false);
+      setError(null);
+      // 3-C: 서버 함수 — 옛 수동 기록 +1, 충전 −n(자동 차감은 서버도 거부)
+      const res = await callStudentSessions(academyId, studentId, "cancel_log", { logId: log.id });
+      setCancelBusy(false);
+      if (!res.ok) {
+        setError(res.message);
+        return;
       }
+      setConfirmId(null);
+      setLogs((prev) => prev.filter((l) => l.id !== log.id));
+      onCancelled();
     },
     [academyId, studentId, onCancelled],
   );
@@ -230,7 +194,7 @@ export function SessionLogModal({
         {/* 헤더 */}
         <div className="flex items-center justify-between gap-4 border-b border-neutral-200/60 px-5 py-4 dark:border-white/10">
           <div>
-            <h2 className="text-base font-semibold text-foreground">{studentName} · 차감 기록</h2>
+            <h2 className="text-base font-semibold text-foreground">{studentName} · 회차 기록</h2>
             <p className="mt-0.5 text-[11px] text-neutral-500">
               {busy ? "불러오는 중…" : `${year}년 ${month}월 · 총 ${logs.length}건`}
             </p>
@@ -276,7 +240,7 @@ export function SessionLogModal({
           {busy ? (
             <p className="py-12 text-center text-sm text-neutral-400">불러오는 중…</p>
           ) : logs.length === 0 ? (
-            <p className="py-12 text-center text-sm text-neutral-400">이 달의 차감 기록이 없습니다.</p>
+            <p className="py-12 text-center text-sm text-neutral-400">이 달의 회차 기록이 없습니다.</p>
           ) : (
             <ul className="space-y-1.5">
               {pageItems.map((log, idx) => {
@@ -296,16 +260,22 @@ export function SessionLogModal({
                         {num}
                       </span>
                       <div className="min-w-0">
-                        <p className="text-xs font-medium text-foreground">
-                          {fmtLogDate(log.recordedAt)}
-                        </p>
-                        {log.wasExtra ? (
+                        <p className="break-keep text-xs font-medium text-foreground">{sessionLogTitle(log)}</p>
+                        <p className="text-[10px] text-neutral-500">{fmtLogDate(log.recordedAt)}</p>
+                        {log.source === "charge" ? (
+                          <p className="text-[10px] font-medium text-violet-700">+{log.delta ?? 0}회 충전</p>
+                        ) : log.wasExtra ? (
                           <p className="text-[10px] font-medium text-red-600">초과 수업</p>
                         ) : null}
                       </div>
                     </div>
                     <div className="flex shrink-0 gap-1.5">
-                      {confirming ? (
+                      {isAutoSessionLog(log) ? (
+                        // 3-C ★12: 출결 기록에서 생긴 차감은 출결에서 고친다(출결과 어긋나지 않게)
+                        <span className="max-w-[7.5rem] break-keep text-right text-[10px] text-neutral-500">
+                          출결에서 고쳐 주세요
+                        </span>
+                      ) : !canCancel ? null : confirming ? (
                         <>
                           <button
                             type="button"
@@ -331,7 +301,7 @@ export function SessionLogModal({
                           className="rounded-[8px] border border-neutral-300/70 bg-white/70 px-2.5 py-1 text-[11px] font-medium text-neutral-700 hover:bg-white/90 disabled:opacity-40"
                           onClick={() => setConfirmId(log.id)}
                         >
-                          차감 취소
+                          {log.source === "charge" ? "충전 취소" : "차감 취소"}
                         </button>
                       )}
                     </div>

@@ -1,5 +1,6 @@
 import type { PaymentClient } from "@portone/server-sdk";
 import { FieldValue } from "firebase-admin/firestore";
+import { nextExtraSessionDates, readExtraSessionDates } from "@/lib/academy/attendance-rules";
 import { adminDb } from "@/lib/firebase/admin";
 import {
   ACADEMY_ADMIN_INBOX_SCHEMA_VERSION,
@@ -223,10 +224,11 @@ export async function completePayment(
     };
     tx.set(paymentRef, paymentDoc);
 
+    // 3-C ★8: 초과 수업 날짜는 남은 초과 횟수(max(0, −잔여))만큼만 남김 — 잔여 ≥ 0이면 삭제(예전과 같음)
+    const nextExtra = nextExtraSessionDates(readExtraSessionDates(studentDataTx.extraSessionDates), newBalance);
     tx.update(studentRef, {
       sessionBalance: FieldValue.increment(finalSessionCount),
-      // 충전 후에도 잔여가 0 미만이면(부채가 다 안 갚아졌으면) 초과 수업 기록을 유지
-      ...(newBalance >= 0 ? { extraSessionDates: FieldValue.delete() } : {}),
+      extraSessionDates: nextExtra.length > 0 ? nextExtra : FieldValue.delete(),
       sentSessionPaymentReminder: FieldValue.delete(),
       updatedAt: FieldValue.serverTimestamp(),
     });

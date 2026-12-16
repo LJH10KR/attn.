@@ -12,7 +12,10 @@ export type AttendanceLogItem = {
   /** 3-B: 수업 지각(late)·하원(left) */
   kind: "present" | "late" | "absent" | "left";
   /** 2-I: 등원(arrival)·반 출결(class) — 그 전 기록은 arrival. 3-B 하원(departure) */
-  context?: "arrival" | "class" | "departure";
+  context?: "arrival" | "class" | "departure" | "lesson";
+  /** 3-C 개별 수업 알림 — 시작 시각·길이(분) */
+  startTime?: string | null;
+  durationMinutes?: number | null;
   /** 3-B 기록 날짜(서울) — 다시 보내기는 오늘 알림만 */
   date?: string | null;
   lateMinutes?: number | null;
@@ -52,10 +55,21 @@ export function attendanceKindLabel(item: {
   className?: string | null;
   action?: "record" | "cancel";
   lateMinutes?: number | null;
+  startTime?: string | null;
+  durationMinutes?: number | null;
 }): string {
   const cancel = item.action === "cancel";
   // 3-B 하원 / 하원 취소
   if (item.context === "departure") return cancel ? "하원 취소" : "하원";
+  // 3-C 개별 수업 — "개별 수업 출석 · 15:10 50분"
+  if (item.context === "lesson") {
+    const what =
+      item.kind === "late"
+        ? `개별 수업 지각${!cancel && typeof item.lateMinutes === "number" ? ` ${item.lateMinutes}분` : ""}`
+        : "개별 수업 출석";
+    const when = item.startTime ? ` · ${item.startTime}${item.durationMinutes ? ` ${item.durationMinutes}분` : ""}` : "";
+    return `${what}${cancel ? " 취소" : ""}${when}`;
+  }
   if (item.context === "class") {
     const name = item.className ? ` · ${item.className}` : "";
     const what =
