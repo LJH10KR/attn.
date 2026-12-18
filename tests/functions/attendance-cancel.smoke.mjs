@@ -11,13 +11,14 @@ import { initializeApp as initAdmin } from "firebase-admin/app";
 import { getAuth as adminAuth } from "firebase-admin/auth";
 import { getFirestore as adminDb, Timestamp } from "firebase-admin/firestore";
 import { initializeApp } from "firebase/app";
-import { connectAuthEmulator, getAuth, signInWithEmailAndPassword, signOut } from "firebase/auth";
+import { connectAuthEmulator, getAuth, signInWithCustomToken, signInWithEmailAndPassword, signOut } from "firebase/auth";
 import { connectFunctionsEmulator, getFunctions, httpsCallable } from "firebase/functions";
+import { openKioskSession } from "./_kiosk-session.mjs";
 
 const PROJECT = "demo-attn";
 initAdmin({ projectId: PROJECT });
 const db = adminDb();
-const A = "o9_attc";
+const A = "o9_a3";
 
 const SEOUL_WEEKDAY = { Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6, Sun: 7 };
 const now = new Date();
@@ -259,8 +260,11 @@ assert.ok(log.items.some((x) => x.action === "cancel" && x.context === "arrival"
 assert.ok(log.items.some((x) => x.action === "record"));
 
 // --- 등원 취소 뒤 키오스크 재체크인 = 새 등원 + 알림 ---
-const k1 = await call("submitKioskCheckIn", arrival("s1"));
-assert.equal(k1.alreadyArrived, false);
+const ks = await openKioskSession({ call, as, owner, signOut, auth, signInWithCustomToken, academyId: A });
+await ks.enter();
+const k1 = await ks.kcall("kioskCheckIn", { studentId: "s1", action: "arrive" });
+assert.equal(k1.outcome, "arrived");
+await as(owner);
 assert.equal((await arrivalDoc("s1")).status, "present");
 assert.match((await lastBell("s1")).body, /^S1 학생이 안전하게 등원하였습니다\./);
 

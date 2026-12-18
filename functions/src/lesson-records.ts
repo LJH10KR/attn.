@@ -55,11 +55,11 @@ import { isActiveStudent } from "./lib/student-profile";
  * - 오늘 만들기·취소 = 원장·출결 권한·담당 선생님(재원), 알림(수업 출석·지각 종류).
  *   지난 날짜 만들기·지우기와 모든 바꾸기 = 원장·출결 권한, 알림 없음, 정정 이력(layer lesson).
  * - 그날 등원이 먼저(등원 함께 체크면 같은 트랜잭션에서 등원 기록), 미등원 날은 거부.
- * - 공용 로직 `recordLessonCore`(mode button | kiosk) — 3-D 키오스크 연동 "함께"가 부를 자리(★20).
+ * - 공용 로직 `recordLessonCore` — 직원 버튼 경로. (3-D에서 키오스크 연동은 하지 않기로 해 키오스크 모드는 없앴다.)
  */
 
 const LESSON_VIA = ["attendance_screen", "student_detail", "teacher_my_classes", "billing_tab"] as const;
-type LessonVia = (typeof LESSON_VIA)[number] | "kiosk";
+type LessonVia = (typeof LESSON_VIA)[number];
 
 export function lessonRecordsCol(db: admin.firestore.Firestore, academyId: string) {
   return db.collection(`academies/${academyId}/lessonRecords`);
@@ -116,20 +116,18 @@ export type LessonRecordOutcome = {
   billing: "session" | "extra" | null;
   deducted: boolean;
   arrivalCreated: boolean;
-  /** 키오스크: 방금 같은 기록이 있어 만들지 않음 */
-  recent?: boolean;
   notification: AttendanceNotifyOutcome | null;
   arrivalNotification: AttendanceNotifyOutcome | null;
 };
 
 /**
- * 개별 수업 만들기(★14~★18) — 버튼(권한 검사)·키오스크(호출한 쪽이 확인, 3-D) 공용.
+ * 개별 수업 만들기(★14~★18) — 버튼(권한 검사).
  * 날짜·시각·길이는 여기서 검사한다.
  */
 export async function recordLessonCore(
   db: admin.firestore.Firestore,
   p: {
-    mode: "button" | "kiosk";
+    mode: "button";
     academyId: string;
     studentId: string;
     date: string;
@@ -141,9 +139,8 @@ export async function recordLessonCore(
     arriveToo: boolean;
     confirmRecent: boolean;
     via: LessonVia;
-    /** button: 호출한 사람(권한 검사), kiosk: 기록자(키오스크) */
-    callerUid?: string;
-    kioskSender?: AttendanceSender;
+    /** 호출한 사람(권한 검사) */
+    callerUid: string;
   },
 ): Promise<LessonRecordOutcome> {
   const { academyId, studentId, date, status, lateMinutes, memo, via } = p;
@@ -155,17 +152,11 @@ export async function recordLessonCore(
   const durationMinutes = p.durationMinutes as number;
   const past = date < today;
 
-  let actor: AcademyActor | null = null;
-  let sender: AttendanceSender;
-  if (p.mode === "button") {
-    actor = await resolveAcademyActor(db, academyId, p.callerUid!);
-    if (!actor) throw new HttpsError("permission-denied", LESSON_MESSAGES.notAssigned);
-    if (past && !canAllOf(actor)) throw new HttpsError("permission-denied", LESSON_MESSAGES.pastPermission);
-    sender = senderForActor(actor);
-  } else {
-    sender = p.kioskSender!;
-  }
-  const canAll = actor ? canAllOf(actor) : true;
+  const actor: AcademyActor | null = await resolveAcademyActor(db, academyId, p.callerUid);
+  if (!actor) throw new HttpsError("permission-denied", LESSON_MESSAGES.notAssigned);
+  if (past && !canAllOf(actor)) throw new HttpsError("permission-denied", LESSON_MESSAGES.pastPermission);
+  const sender: AttendanceSender = senderForActor(actor);
+  const canAll = canAllOf(actor);
 
   const studentRef = db.doc(`academies/${academyId}/students/${studentId}`);
   const arrivalRef = arrivalRecordRef(db, academyId, studentId, date);
@@ -177,7 +168,7 @@ export async function recordLessonCore(
     const by: CorrectionActor | null = past && actor ? correctionActorFromTx(actor, staffSnap ?? null, LESSON_MESSAGES.pastPermission) : null;
     if (!studentSnap!.exists) throw new HttpsError("not-found", "학생을 찾을 수 없습니다.");
     const student = studentSnap!.data()!;
-    if (!canAll && !readUidList(student.teacherUids).includes(actor!.uid)) {
+    if (!canAll && !readUidList(student.teacherUids).includes(actor.uid)) {
       throw new HttpsError("permission-denied", LESSON_MESSAGES.notAssigned);
     }
     if (!past && !isActiveStudent(student)) throw new HttpsError("failed-precondition", LESSON_MESSAGES.inactive);
@@ -198,7 +189,6 @@ export async function recordLessonCore(
       createdAtMs: (d.get("createdAt") as { toMillis?: () => number } | undefined)?.toMillis?.() ?? null,
     }));
     if (!p.confirmRecent && hasRecentLesson(existing, startTime, Date.now())) {
-      if (p.mode === "kiosk") return { recent: true as const };
       const last = existing.reduce((a, b) => ((b.createdAtMs ?? 0) > (a.createdAtMs ?? 0) ? b : a), existing[0]!);
       throw new HttpsError("failed-precondition", LESSON_MESSAGES.recent, {
         reason: "recent_lesson",
@@ -236,7 +226,7 @@ export async function recordLessonCore(
         recordedByUid: sender.actorUid,
         recordedByRole: sender.role,
         source: sender.source,
-        via: via === "kiosk" ? "kiosk" : "lesson_record",
+        via: "lesson_record",
         statusChangedAt: FieldValue.serverTimestamp(),
         ...(past ? { correctedAt: FieldValue.serverTimestamp(), correctedByUid: sender.actorUid } : {}),
         createdAt: FieldValue.serverTimestamp(),
@@ -280,15 +270,9 @@ export async function recordLessonCore(
         via: correctionViaOf(via), by,
       });
     }
-    return { recent: false as const, id: ref.id, billing, deducted: billing === "session", arrivalCreated, student };
+    return { id: ref.id, billing, deducted: billing === "session", arrivalCreated, student };
   });
 
-  if (out.recent) {
-    return {
-      ok: true, changed: false, lessonRecordId: null, billing: null, deducted: false, arrivalCreated: false,
-      recent: true, notification: null, arrivalNotification: null,
-    };
-  }
   let arrivalNotification: AttendanceNotifyOutcome | null = null;
   let notification: AttendanceNotifyOutcome | null = null;
   if (!past) {

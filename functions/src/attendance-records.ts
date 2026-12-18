@@ -9,6 +9,7 @@ import {
   type AttendanceSender,
 } from "./attendance-send-core";
 import {
+  arrivalDeviceFields,
   billedLockError,
   DEPARTURE_FIELDS_DELETE,
   isBilledRecord as isBilled,
@@ -255,6 +256,7 @@ export const recordStudentAbsences = onCall(async (request) => {
           recordedByUid: sender.actorUid,
           recordedByRole: sender.role,
           source: sender.source,
+          ...arrivalDeviceFields(sender),
           via: "absence_period",
           ...(prev.status === "absent" && prev.statusChangedAt ? {} : { statusChangedAt: FieldValue.serverTimestamp() }),
           ...(prev.createdAt ? {} : { createdAt: FieldValue.serverTimestamp() }),

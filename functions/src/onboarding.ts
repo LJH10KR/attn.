@@ -3,6 +3,7 @@ import { FieldValue } from "firebase-admin/firestore";
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { resolveAcademyActor } from "./lib/academy-access";
 import { isOnboardingAction, onboardingView, type OnboardingAction } from "./lib/onboarding";
+import { assertNotKiosk } from "./lib/kiosk-auth";
 
 /**
  * 홈 "시작하기" 체크리스트(2-M) — 원장만(M2-2, 권한을 모두 가진 직원도 거부).
@@ -59,6 +60,7 @@ async function readView(db: admin.firestore.Firestore, academyId: string) {
 }
 
 export const getAcademyOnboarding = onCall(async (request) => {
+  assertNotKiosk(request.auth?.token);
   const academyId = requireAcademyId(request.data?.academyId);
   const db = admin.firestore();
   await assertOwner(db, academyId, request.auth?.uid);
@@ -82,6 +84,7 @@ function patchFor(action: OnboardingAction): Record<string, unknown> {
 }
 
 export const updateAcademyOnboarding = onCall(async (request) => {
+  assertNotKiosk(request.auth?.token);
   const academyId = requireAcademyId(request.data?.academyId);
   const action = request.data?.action;
   if (!isOnboardingAction(action)) {

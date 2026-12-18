@@ -312,10 +312,15 @@ describe("출결 권한(lessons.attendance)", () => {
     await assertSucceeds(updateDoc(doc(db, academyPath("students", STUDENT)), { tuitionAmount: 130000 }));
   });
 
-  it("키오스크 설정을 읽는다", async () => {
-    await assertSucceeds(
-      getDoc(doc(dbAs("staff-attendance"), academyPath("meta", "kioskSettings"))),
-    );
+  it("키오스크 설정(3-D)은 원장·전체설정 권한만 읽는다 — 출결 직원은 더 이상 읽지 못한다", async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), academyPath("staff", "staff-general")), {
+        authUid: "staff-general", status: "active", roleId: "custom", permissions: ["settings.general"],
+      });
+    });
+    await assertSucceeds(getDoc(doc(dbAs(OWNER), academyPath("meta", "kioskSettings"))));
+    await assertSucceeds(getDoc(doc(dbAs("staff-general"), academyPath("meta", "kioskSettings"))));
+    await assertFails(getDoc(doc(dbAs("staff-attendance"), academyPath("meta", "kioskSettings"))));
     await assertFails(getDoc(doc(dbAs("staff-students"), academyPath("meta", "kioskSettings"))));
   });
 });

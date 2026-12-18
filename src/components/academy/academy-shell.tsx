@@ -5,16 +5,11 @@ import { doc, getDoc } from "firebase/firestore";
 import Link from "next/link";
 import { useParams, usePathname, useRouter } from "next/navigation";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { AcademyKioskPanel } from "@/components/academy/academy-kiosk-panel";
 import { AcademyTabIcon } from "@/components/academy/academy-tab-icons";
-import { KioskExitPinGate } from "@/components/academy/kiosk-exit-pin-gate";
-import { KioskHistoryGuard } from "@/components/academy/kiosk-history-guard";
-import { useAcademyKiosk, type AcademyKioskState } from "@/components/academy/use-academy-kiosk";
 import { closesBootOverlayItself, useBootOverlay } from "@/components/boot/boot-overlay";
 import { DashboardBottomScrim } from "@/components/dashboard/dashboard-bottom-scrim";
 import { DashboardNotificationsModal } from "@/components/dashboard/dashboard-notifications-modal";
 import { DashboardRoleHeader } from "@/components/dashboard/dashboard-role-header";
-import { SlideSwitch } from "@/components/ui/slide-switch";
 import {
   ACADEMY_TAB_MENUS,
   ACADEMY_TAB_SHORT_LABELS,
@@ -31,6 +26,7 @@ import {
 } from "@/lib/academy/staff-landing";
 import { usePermissions, type AcademyPermissionState } from "@/lib/academy/use-permissions";
 import { useRoleLogout } from "@/lib/auth/use-role-logout";
+import { KIOSK_PATH, kioskAcademyIdOf } from "@/lib/kiosk/kiosk-claims";
 import { COLLECTIONS } from "@/lib/firebase/attn-schema";
 import { getFirebaseAuth, getFirebaseDb } from "@/lib/firebase/client-app";
 import { isFirebaseConfigured } from "@/lib/firebase/config";
@@ -45,12 +41,11 @@ export type AcademyShellValue = {
   permissions: AcademyPermissionState;
   /** 이 학원 아래 주소 — `href("operations/students")` */
   href: (sub?: string) => string;
-  kiosk: AcademyKioskState;
 };
 
 const AcademyShellContext = createContext<AcademyShellValue | null>(null);
 
-/** `/academy/[academyId]` 아래 화면에서 학원 ID·권한·키오스크를 받는다 */
+/** `/academy/[academyId]` 아래 화면에서 학원 ID·권한을 받는다 */
 export function useAcademyShell(): AcademyShellValue {
   const value = useContext(AcademyShellContext);
   if (!value) throw new Error("useAcademyShell은 학원 공통 레이아웃 안에서만 쓸 수 있습니다.");
@@ -122,7 +117,7 @@ function BackChevronIcon() {
 }
 
 /**
- * 학원 공통 레이아웃 — 학원 정보·권한(usePermissions 한 번)·헤더(화면 제목·뒤로가기)·하단 5탭·키오스크 잠금.
+ * 학원 공통 레이아웃 — 학원 정보·권한(usePermissions 한 번)·헤더(화면 제목·뒤로가기)·하단 5탭·
  * 화면 노출만 정하고, 실제 차단은 보안 규칙과 서버 `assertPermission`이 한다.
  */
 export function AcademyShell({ children }: { children: ReactNode }) {
@@ -137,14 +132,14 @@ export function AcademyShell({ children }: { children: ReactNode }) {
   const [authUser, setAuthUser] = useState<User | null | undefined>(undefined);
   const [academyName, setAcademyName] = useState<string | null>(null);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+  /** 3-D: 키오스크 전용 로그인 기기는 학원 화면에 들어올 수 없다 — `/kiosk`로 돌려보낸다(null = 아직 모름) */
+  const [isKioskSession, setIsKioskSession] = useState<boolean | null>(null);
 
   const { hide: hideBootOverlay } = useBootOverlay();
   const permissions = usePermissions(academyId);
   const { actor, can, visibleTabs } = permissions;
   /** 볼 수 있는 메뉴가 하나도 없는 직원(기본 "선생님") — 선생님 화면 사용 */
   const staffWithoutMenus = actor === "staff" && visibleTabs.length === 0;
-  // 키오스크 체크인·종료 PIN 확인은 서버가 출결 권한만 허용 — 켜기도 출결 권한일 때만
-  const kiosk = useAcademyKiosk(academyId, actor !== null && can("lessons.attendance"));
   const canBell = can(BELL_PERMISSIONS);
 
   /** 멤버로 보이지 않을 때의 착지 판단 — actor가 null이 될 때마다 한 번만 */
@@ -190,7 +185,23 @@ export function AcademyShell({ children }: { children: ReactNode }) {
   }, [configured]);
 
   useEffect(() => {
-    if (!authUser || !academyId) return;
+    if (!authUser) {
+      setIsKioskSession(authUser === null ? false : null);
+      return;
+    }
+    let cancelled = false;
+    void kioskAcademyIdOf(authUser).then((id) => {
+      if (cancelled) return;
+      setIsKioskSession(Boolean(id));
+      if (id) router.replace(KIOSK_PATH);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [authUser, router]);
+
+  useEffect(() => {
+    if (!authUser || !academyId || isKioskSession !== false) return;
     let cancelled = false;
     void getDoc(doc(getFirebaseDb(), COLLECTIONS.academies, academyId))
       .then((snap) => {
@@ -203,7 +214,7 @@ export function AcademyShell({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [authUser, academyId, retryTick]);
+  }, [authUser, academyId, retryTick, isKioskSession]);
 
   useEffect(() => {
     if (actor === "owner" && authUser) rememberLastAcademy(authUser.uid, academyId);
@@ -218,7 +229,7 @@ export function AcademyShell({ children }: { children: ReactNode }) {
       landingKeyRef.current = null;
       return;
     }
-    if (!actorMissing || !authUser || !landingKey || landingKeyRef.current === landingKey) return;
+    if (isKioskSession !== false || !actorMissing || !authUser || !landingKey || landingKeyRef.current === landingKey) return;
     landingKeyRef.current = landingKey;
     void landingForMissingActor(authUser, academyId).then((result) => {
       if (landingKeyRef.current !== landingKey) return;
@@ -229,7 +240,7 @@ export function AcademyShell({ children }: { children: ReactNode }) {
       if (!closesBootOverlayItself(result.target)) hideBootOverlay();
       router.replace(result.target);
     });
-  }, [actor, actorMissing, authUser, landingKey, academyId, router, hideBootOverlay]);
+  }, [actor, actorMissing, authUser, landingKey, academyId, router, hideBootOverlay, isKioskSession]);
 
   /** 연결 확인 화면의 다시 시도 — 착지 판단 기록을 지우고 권한을 처음부터 다시 읽는다 */
   const { retry: retryPermissions } = permissions;
@@ -244,7 +255,7 @@ export function AcademyShell({ children }: { children: ReactNode }) {
   const screenReady =
     !configured ||
     authUser === null ||
-    (authUser !== undefined && Boolean(kiosk.activeAcademyId)) ||
+    isKioskSession === true ||
     (!permissions.loading && !staffWithoutMenus && (actor !== null || missingKind !== null));
   useEffect(() => {
     if (screenReady) hideBootOverlay();
@@ -284,50 +295,8 @@ export function AcademyShell({ children }: { children: ReactNode }) {
 
   const affiliationLabel = academyLabelForGreeting(academyName, academyId);
 
-  // 키오스크 중에는 그 학원 홈(키오스크 화면)만 — 다른 학원 경로·다른 학원 ID는 종료 PIN을 거친다
-  const kioskAcademyId = kiosk.activeAcademyId;
-  if (kioskAcademyId) {
-    if (kioskAcademyId !== academyId || route?.tab !== "home") {
-      return (
-        <KioskExitPinGate key={pathname} academyId={kioskAcademyId} cancelHref={academyPath(kioskAcademyId)}>
-          {null}
-        </KioskExitPinGate>
-      );
-    }
-    return (
-      <div className="min-h-[100dvh] bg-background pb-6">
-        <KioskHistoryGuard academyId={academyId} />
-        <DashboardRoleHeader
-          title="출석 키오스크"
-          affiliationLabel={affiliationLabel}
-          profile={authProfile}
-          hideBottomNav
-          showBell={false}
-          showProfile={false}
-          beforeBell={
-            <SlideSwitch
-              checked
-              disabled={kiosk.busy}
-              ariaLabel="키오스크 모드 종료"
-              onCheckedChangeAction={kiosk.requestOff}
-            />
-          }
-          onLogoutAction={() => undefined}
-        />
-        <main className="mx-auto max-w-lg px-4 pt-[26px]">
-          <section className="mt-2">
-            <AcademyKioskPanel
-              academyId={academyId}
-              requireStudentCheckInPin={kiosk.settings?.requireStudentCheckInPin ?? false}
-              rows={kiosk.rowsBusy ? [] : kiosk.rows}
-            />
-          </section>
-        </main>
-        {kiosk.modals}
-        <DashboardBottomScrim />
-      </div>
-    );
-  }
+  // 키오스크 기기는 `/kiosk`로 돌아간다(위 effect) — 그 사이 학원 화면을 그리지 않는다
+  if (isKioskSession !== false) return <Loading />;
 
   if (permissions.loading || staffWithoutMenus) return <Loading />;
 
@@ -373,7 +342,6 @@ export function AcademyShell({ children }: { children: ReactNode }) {
     academyName,
     permissions,
     href: (sub = "") => academyPath(academyId, sub),
-    kiosk,
   };
   const allowed = !route?.required || can(route.required);
   const tabs: AcademyTab[] = ["home", ...visibleTabs];
@@ -433,10 +401,6 @@ export function AcademyShell({ children }: { children: ReactNode }) {
             </div>
           ) : null}
 
-          {kiosk.toast ? (
-            <p className="mb-3 text-center text-xs text-red-600 dark:text-red-400">{kiosk.toast}</p>
-          ) : null}
-
           {allowed ? (
             children
           ) : (
@@ -451,8 +415,6 @@ export function AcademyShell({ children }: { children: ReactNode }) {
             </div>
           )}
         </main>
-
-        {kiosk.modals}
 
         <DashboardNotificationsModal
           open={notificationsOpen}

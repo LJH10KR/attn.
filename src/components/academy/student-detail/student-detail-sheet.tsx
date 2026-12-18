@@ -462,6 +462,7 @@ export function StudentDetailSheet({
                     student={student}
                     relations={relations}
                     note={access.readNotes ? note : null}
+                    checkInNumber={permissions.can("settings.general") ? { academyId } : null}
                   />
                 </div>
                 {visited.has("attendance") && tabs.includes("attendance") ? (

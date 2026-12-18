@@ -2,6 +2,7 @@ import * as admin from "firebase-admin";
 import * as logger from "firebase-functions/logger";
 import { reconcileUserActivationMirror } from "../user-activation-mirror";
 import { accountStillInUse } from "./account-use";
+import { isKioskUid } from "./kiosk-auth";
 import { purgeUserFirestoreData } from "./firestore-cleanup";
 
 /**
@@ -44,7 +45,8 @@ export async function releaseAuthIfUnused(
   context: string,
   opts: { ignoreOwnerRole?: boolean } = {},
 ): Promise<AuthReleaseResult> {
-  if (!uid || uid.includes("/") || uid.startsWith("academy_")) return "skipped";
+  // `kiosk_`(3-D 키오스크 계정)는 학원 삭제가 따로 지운다 — 쓰임 판단 대상이 아님
+  if (!uid || uid.includes("/") || uid.startsWith("academy_") || isKioskUid(uid)) return "skipped";
   if (await authUserHasAdminClaim(uid)) {
     logger.warn(`${context}: skip admin auth user`, { uid });
     return "kept_admin";

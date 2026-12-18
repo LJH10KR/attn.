@@ -197,7 +197,19 @@ export const DEPARTURE_FIELDS_DELETE = {
   leftByRole: FieldValue.delete(),
   leftSource: FieldValue.delete(),
   leftVia: FieldValue.delete(),
+  leftKioskDeviceId: FieldValue.delete(),
+  leftKioskDeviceName: FieldValue.delete(),
 } as const;
+
+/**
+ * 등원 기록의 키오스크 기기(3-D) — 기록자(`recordedBy…`)를 덮어쓰는 쓰기는 이 필드도 함께 맞춘다:
+ * 키오스크면 기기, 아니면 지움(merge 쓰기라 키오스크가 쓴 값이 직원 기록에 남아 "키오스크 · 키오스크 1"로 잘못 보이지 않게, P4).
+ */
+export function arrivalDeviceFields(sender: { device?: { id: string; name: string } }) {
+  return sender.device
+    ? { kioskDeviceId: sender.device.id, kioskDeviceName: sender.device.name }
+    : { kioskDeviceId: FieldValue.delete(), kioskDeviceName: FieldValue.delete() };
+}
 
 function formatDateLabel(dateStr: string): string {
   const [, m, d] = dateStr.split("-").map(Number);
@@ -373,6 +385,7 @@ export async function writeArrival(
         recordedByUid: sender.actorUid,
         recordedByRole: sender.role,
         source: sender.source,
+        ...arrivalDeviceFields(sender),
         via,
         statusChangedAt: FieldValue.serverTimestamp(),
         ...(snap!.exists && snap!.get("createdAt") ? {} : { createdAt: FieldValue.serverTimestamp() }),

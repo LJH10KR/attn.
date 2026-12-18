@@ -16,6 +16,7 @@ import { stripTeacherFromClasses } from "./lib/class-teachers";
 import { purgeUserFirestoreData } from "./lib/firestore-cleanup";
 import { hasLoginSecret } from "./lib/password-hash";
 import { assertRecentAuth } from "./lib/recent-auth";
+import { assertNotKiosk } from "./lib/kiosk-auth";
 
 /**
  * 본인 회원 탈퇴(2-N) — 계정 단위(N1): 이 로그인 계정의 모든 학원 소속(학부모·직원)을 학원이 지우는 경우와 같게 정리하고(N11)
@@ -24,9 +25,10 @@ import { assertRecentAuth } from "./lib/recent-auth";
  * 진행 기록 `_accountWithdrawals/{uid}`(서버 전용): 직원으로 있던 학원 — 계정 문서가 먼저 지워진 뒤 반 정리가 멈춰도 다시 할 수 있게.
  */
 
-function readUid(request: { auth?: { uid: string } | null }): string {
+function readUid(request: { auth?: { uid: string; token?: unknown } | null }): string {
   const uid = request.auth?.uid;
   if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+  assertNotKiosk(request.auth?.token); // 키오스크 계정은 탈퇴·삭제 대상이 아니다(학원 삭제가 지움)
   return uid;
 }
 

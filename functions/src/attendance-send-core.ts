@@ -24,6 +24,8 @@ export type AttendanceSender = {
   role: "teacher" | "owner" | "academy" | "student_kiosk";
   actorUid: string;
   source: "teacher_dashboard" | "academy_dashboard" | "student_kiosk";
+  /** 3-D: 키오스크로 처리했다면 그 기기 — 기록·알림 기록에 이름을 남겨 직원 기록과 구분한다 */
+  device?: { id: string; name: string };
 };
 
 /**
@@ -213,6 +215,7 @@ export async function sendStudentAttendanceNotificationCore(
     senderRole: sender.role,
     senderUid: sender.actorUid,
     source: sender.source,
+    ...(sender.device ? { senderDeviceName: sender.device.name } : {}),
     createdAt: FieldValue.serverTimestamp(),
   });
 

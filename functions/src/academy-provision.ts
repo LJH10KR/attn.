@@ -9,6 +9,7 @@ import {
 } from "./lib/attn-id";
 import { ensureAcademyRoleTemplates } from "./roles";
 import { academyOptionsRef, DEFAULT_GUARDIAN_RELATIONS } from "./academy-options";
+import { assertNotKiosk } from "./lib/kiosk-auth";
 
 async function ensureOwnerAttnSeq(
   db: admin.firestore.Firestore,
@@ -65,6 +66,7 @@ export const createAcademyEasy = onCall(async (request) => {
   if (!uid) {
     throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
   }
+  assertNotKiosk(request.auth?.token);
 
   const name = typeof request.data?.name === "string" ? request.data.name.trim() : "";
   if (!name || name.length > 80) {

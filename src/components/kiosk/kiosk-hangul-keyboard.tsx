@@ -1,6 +1,6 @@
 "use client";
 
-import { KioskKeypadButton, KioskKeypadShell } from "@/components/academy/kiosk-keypad-shell";
+import { KioskKeypadButton, KioskKeypadShell } from "@/components/kiosk/kiosk-keypad-shell";
 
 /** 두벌식 자판 배열(키오스크용 — 쌍자음은 기본 키 조합으로 입력) */
 const ROWS = [
@@ -10,14 +10,15 @@ const ROWS = [
 ] as const;
 
 type Props = {
+  inline?: boolean;
   onJamoAction: (jamo: string) => void;
   onSpaceAction: () => void;
   onBackspaceAction: () => void;
 };
 
-export function KioskHangulKeyboard({ onJamoAction, onSpaceAction, onBackspaceAction }: Props) {
+export function KioskHangulKeyboard({ inline = false, onJamoAction, onSpaceAction, onBackspaceAction }: Props) {
   return (
-    <KioskKeypadShell>
+    <KioskKeypadShell inline={inline}>
       <div className="mx-auto flex max-w-lg flex-col gap-1.5">
         {ROWS.map((row, ri) => (
           <div
@@ -33,7 +34,7 @@ export function KioskHangulKeyboard({ onJamoAction, onSpaceAction, onBackspaceAc
           </div>
         ))}
         <div className="grid grid-cols-[1fr_auto] gap-1.5">
-          <KioskKeypadButton className="h-11" onClickAction={onSpaceAction}>
+          <KioskKeypadButton onClickAction={onSpaceAction}>
             공백
           </KioskKeypadButton>
           <KioskKeypadButton

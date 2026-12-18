@@ -2,6 +2,7 @@ import * as crypto from "node:crypto";
 import * as admin from "firebase-admin";
 import type { DocumentReference } from "firebase-admin/firestore";
 import { FieldValue } from "firebase-admin/firestore";
+import { ensureCheckInNumber } from "./lib/check-in-numbers";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 import * as logger from "firebase-functions/logger";
 import { DEFAULT_STAFF_ROLE_ID } from "./lib/permissions";
@@ -633,6 +634,14 @@ export const createSeedBatch = onCall(async (request) => {
     await batch.commit();
   }
   await ensureAcademyRoleTemplates(db, academyId);
+
+  // 3-D 출첵번호 — 재원 원생에게(멱등, 실패해도 seed는 유지)
+  for (const d of parentStudentDocs) {
+    if (d.data.status !== "enrolled" || !d.ref.path.includes("/students/")) continue;
+    await ensureCheckInNumber(db, academyId, d.ref.id, "auto").catch((e) =>
+      logger.warn("seedBatch: 출첵번호 발급 실패", { academyId, studentId: d.ref.id, e }),
+    );
+  }
 
   // 로그인 판단용 클레임(로그인 ID 로그인 때도 다시 씀)
   for (const t of teacherAuths) {

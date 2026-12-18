@@ -9,8 +9,9 @@ import { initializeApp as initAdmin } from "firebase-admin/app";
 import { getAuth as adminAuth } from "firebase-admin/auth";
 import { getFirestore as adminDb } from "firebase-admin/firestore";
 import { initializeApp } from "firebase/app";
-import { connectAuthEmulator, getAuth, signInWithEmailAndPassword, signOut } from "firebase/auth";
+import { connectAuthEmulator, getAuth, signInWithCustomToken, signInWithEmailAndPassword, signOut } from "firebase/auth";
 import { connectFunctionsEmulator, getFunctions, httpsCallable } from "firebase/functions";
+import { openKioskSession } from "./_kiosk-session.mjs";
 
 const PROJECT = "demo-attn";
 initAdmin({ projectId: PROJECT });
@@ -42,6 +43,12 @@ const fns = getFunctions(app, "asia-northeast3");
 connectFunctionsEmulator(fns, "127.0.0.1", 5001);
 const call = (name, data) => httpsCallable(fns, name)(data).then((r) => r.data);
 const studentDoc = async (id) => (await db.doc(`academies/${A}/students/${id}`).get()).data();
+const as = async (u) => {
+  await signOut(auth);
+  await signInWithEmailAndPassword(auth, u.email, "pass1234");
+};
+const numberOf = async (id) => (await db.doc(`academies/${A}/students/${id}/serverSecrets/checkInNumber`).get()).get("number");
+const ticketOf = async (n) => (await db.doc(`academies/${A}/checkInNumbers/${n}`).get()).data();
 
 await signInWithEmailAndPassword(auth, "owner6@t.dev", "pass1234");
 
@@ -69,6 +76,16 @@ assert.equal(s1.memo, undefined, "메모는 학생 문서에 두지 않는다");
 assert.equal((await db.doc(`academies/${A}/studentNotes/${created.studentId}`).get()).get("memo"), "알레르기 있음");
 assert.ok(s1.statusChangedAt, "생성 시 상태 시각 기록");
 assert.equal((await db.doc(`academies/${A}/meta/seq`).get()).get("nextStudentSeq"), 2);
+// 3-D 출첵번호 — 재원으로 만들면 자동 발급(학생 문서에는 두지 않는다), 번호표와 역방향 문서가 짝
+const num1 = await numberOf(created.studentId);
+assert.match(num1, /^[1-9]\d{3}$/);
+assert.equal((await ticketOf(num1)).studentId, created.studentId);
+// (본문 전체에서 4자리를 문자열로 찾으면 시각·전화 숫자와 우연히 겹칠 수 있어 필드 이름·값으로 확인)
+assert.equal(Object.keys(s1).some((k) => /checkin|pin/i.test(k)), false, "학생 문서 본문에 출첵번호 필드가 없다");
+assert.equal(Object.values(s1).some((v) => v === num1 || v === Number(num1)), false, "학생 문서 값에 번호가 없다");
+// 같은 저장을 다시 해도 번호는 그대로(멱등)
+await call("saveStudent", { academyId: A, studentId: created.studentId, name: "김하나", grade: "e3", status: "enrolled" });
+assert.equal(await numberOf(created.studentId), num1);
 
 // 클라이언트가 보낸 연결 uid·파생 필드는 무시
 const second = await call("saveStudent", {
@@ -204,10 +221,14 @@ await assert.rejects(
   call("recordStudentArrival", { academyId: A, studentId: created.studentId, status: "present" }),
   /재원/,
 );
-await assert.rejects(
-  call("submitKioskCheckIn", { academyId: A, studentId: created.studentId }),
-  /재원/,
-);
+{
+  const ks = await openKioskSession({ call, as, owner, signOut, auth, signInWithCustomToken, academyId: A });
+  await ks.enter();
+  const r = await ks.kcall("kioskCheckIn", { studentId: created.studentId, action: "arrive" });
+  assert.equal(r.outcome, "not_enrolled");
+  assert.match(r.message, /재원/);
+  await as(owner);
+}
 
 // --- 검증 ---
 const bad = (patch) => call("saveStudent", { academyId: A, name: "x", grade: "e1", status: "enrolled", ...patch });
@@ -231,6 +252,15 @@ await signOut(auth);
 await signInWithEmailAndPassword(auth, "stu6@t.dev", "pass1234");
 const byStaff = await call("saveStudent", { academyId: A, name: "직원 등록", grade: "adult", status: "prospect" });
 assert.equal(byStaff.attnId, `${A}_s3`);
+// 3-D: 상담(prospect)은 번호 없음 → 재원으로 바뀌면 발급, 휴원·퇴원으로 바뀌어도 번호 유지
+assert.equal(await numberOf(byStaff.studentId), undefined);
+await call("saveStudent", { academyId: A, studentId: byStaff.studentId, name: "직원 등록", grade: "adult", status: "enrolled" });
+const numStaff = await numberOf(byStaff.studentId);
+assert.match(numStaff, /^[1-9]\d{3}$/);
+await call("saveStudent", { academyId: A, studentId: byStaff.studentId, name: "직원 등록", grade: "adult", status: "withdrawn" });
+assert.equal(await numberOf(byStaff.studentId), numStaff, "퇴원해도 번호 유지");
+await call("saveStudent", { academyId: A, studentId: byStaff.studentId, name: "직원 등록", grade: "adult", status: "enrolled" });
+assert.equal(await numberOf(byStaff.studentId), numStaff, "다시 재원이 되어도 같은 번호");
 await signOut(auth);
 await signInWithEmailAndPassword(auth, "att6@t.dev", "pass1234");
 await assert.rejects(
@@ -243,10 +273,15 @@ await assert.rejects(call("deleteAcademyStudent", { academyId: A, studentId: sec
 await signOut(auth);
 await signInWithEmailAndPassword(auth, "owner6@t.dev", "pass1234");
 await db.doc(`academies/${A}/students/${created.studentId}/sessionLogs/log-1`).set({ wasExtra: false });
+await db.doc(`academies/${A}/students/${created.studentId}/serverSecrets/checkIn`).set({ pinHash: "옛 학부모 PIN" });
 await call("deleteAcademyStudent", { academyId: A, studentId: created.studentId });
 assert.equal((await db.doc(`academies/${A}/students/${created.studentId}`).get()).exists, false);
 assert.equal((await db.doc(`academies/${A}/studentNotes/${created.studentId}`).get()).exists, false);
 assert.equal((await db.collection(`academies/${A}/students/${created.studentId}/sessionLogs`).get()).size, 0);
+// 3-D: 삭제하면 번호 반납(번호표·역방향 문서 모두 사라짐), 옛 PIN 문서도 함께
+assert.equal(await ticketOf(num1), undefined, "삭제하면 번호가 반납된다");
+assert.equal(await numberOf(created.studentId), undefined);
+assert.equal((await db.doc(`academies/${A}/students/${created.studentId}/serverSecrets/checkIn`).get()).exists, false, "옛 PIN 문서도 함께 지움");
 
 console.log("SMOKE OK");
 process.exit(0);

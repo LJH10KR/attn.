@@ -2,7 +2,7 @@ import * as admin from "firebase-admin";
 import { FieldValue, Timestamp, type QueryDocumentSnapshot } from "firebase-admin/firestore";
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { reconcileUserActivationMirror } from "./user-activation-mirror";
-import { getRequireStudentCheckInPin } from "./kiosk";
+import { checkInPointerRef, getCheckInNumberEnabled, isCheckInNumber } from "./lib/check-in-numbers";
 import { loadNextDueInvoiceSummaries } from "./tuition-invoices";
 import { assertPermission } from "./lib/academy-access";
 import {
@@ -20,6 +20,7 @@ import {
   readLinkedStudentIdsInTx,
   type ParentAccountStatus,
 } from "./lib/parent-links";
+import { assertNotKiosk } from "./lib/kiosk-auth";
 
 /**
  * 학부모 앱 계정(`academies/{academyId}/parents/{uid}`) — 진입 상태·자녀 목록·활성/비활성·삭제.
@@ -35,13 +36,9 @@ function requireId(raw: unknown): string {
 }
 
 
-function studentCheckInSecretPath(academyId: string, studentId: string): string {
-  return `academies/${academyId}/students/${studentId}/serverSecrets/checkIn`;
-}
-
 function serializeStudentDocForCallable(
   d: QueryDocumentSnapshot,
-  opts?: { hasCheckInPin?: boolean },
+  opts?: { checkInNumber?: string | null },
 ): {
   id: string;
   name: string;
@@ -51,7 +48,8 @@ function serializeStudentDocForCallable(
   /** 청구 대상(재원)인지 — 결제 카드 노출 */
   billable: boolean;
   createdAtMillis: number | null;
-  hasCheckInPin?: boolean;
+  /** 3-D 출첵번호(켠 학원만, 없으면 null) */
+  checkInNumber?: string | null;
   tuitionDueDayOfMonth: number | null;
   tuitionAmount: number | null;
   weeklySessionCount: number | null;
@@ -92,7 +90,7 @@ function serializeStudentDocForCallable(
     status: normalizeStudentStatus(data.status),
     billable: isBillableStudent(data),
     createdAtMillis,
-    ...(opts?.hasCheckInPin !== undefined ? { hasCheckInPin: opts.hasCheckInPin } : {}),
+    ...(opts?.checkInNumber !== undefined ? { checkInNumber: opts.checkInNumber } : {}),
     tuitionDueDayOfMonth,
     tuitionAmount: typeof data.tuitionAmount === "number" ? data.tuitionAmount : null,
     weeklySessionCount,
@@ -180,6 +178,7 @@ export const getParentActivationState = onCall(
     if (!request.auth?.uid) {
       throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
     }
+    assertNotKiosk(request.auth.token);
     const { uid } = request.auth;
 
     const db = admin.firestore();
@@ -204,6 +203,7 @@ export const listParentChildrenStudents = onCall(
     if (!request.auth?.uid) {
       throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
     }
+    assertNotKiosk(request.auth.token);
     const uid = request.auth.uid;
     const academyId =
       typeof request.data?.academyId === "string" ? request.data.academyId.trim() : "";
@@ -215,10 +215,10 @@ export const listParentChildrenStudents = onCall(
     const parentRef = db.doc(`academies/${academyId}/parents/${uid}`);
     const col = db.collection(`academies/${academyId}/students`);
 
-    const [parentSnap, snap, requireStudentCheckInPin] = await Promise.all([
+    const [parentSnap, snap, checkInNumberEnabled] = await Promise.all([
       parentRef.get(),
       col.where("parentUids", "array-contains", uid).get(),
-      getRequireStudentCheckInPin(db, academyId),
+      getCheckInNumberEnabled(db, academyId),
     ]);
     const accountStatus = parentSnap.get("status");
     if (!parentSnap.exists || (accountStatus !== "active" && accountStatus !== "pending_approval")) {
@@ -233,7 +233,7 @@ export const listParentChildrenStudents = onCall(
         ok: true as const,
         accountStatus: "pending_approval" as const,
         students: [],
-        kiosk: { requireStudentCheckInPin },
+        kiosk: { checkInNumberEnabled },
       };
     }
 
@@ -242,9 +242,10 @@ export const listParentChildrenStudents = onCall(
       const status = normalizeStudentStatus(d.get("status"));
       return status === "enrolled" || status === "on_leave";
     });
-    const pinRefs = visibleDocs.map((d) => db.doc(studentCheckInSecretPath(academyId, d.id)));
-    const [pinSnaps, invoiceSummaries, childClasses] = await Promise.all([
-      pinRefs.length ? db.getAll(...pinRefs) : Promise.resolve([]),
+    // 출첵번호 — 켠 학원만, 자녀별 역방향 문서(서버 전용)를 한 번에 읽는다
+    const numberRefs = checkInNumberEnabled ? visibleDocs.map((d) => checkInPointerRef(db, academyId, d.id)) : [];
+    const [numberSnaps, invoiceSummaries, childClasses] = await Promise.all([
+      numberRefs.length ? db.getAll(...numberRefs) : Promise.resolve([]),
       loadNextDueInvoiceSummaries(
         db,
         academyId,
@@ -253,11 +254,10 @@ export const listParentChildrenStudents = onCall(
       loadParentChildClasses(db, academyId, visibleDocs),
     ]);
     const students = visibleDocs.map((d, i) => {
-      const pinSnap = pinSnaps[i];
-      const hasCheckInPin =
-        typeof pinSnap?.get("pinHash") === "string" && (pinSnap.get("pinHash") as string).length > 0;
+      const rawNumber = numberSnaps[i]?.get("number");
+      const checkInNumber = checkInNumberEnabled ? (isCheckInNumber(rawNumber) ? rawNumber : null) : undefined;
       return {
-        ...serializeStudentDocForCallable(d, { hasCheckInPin }),
+        ...serializeStudentDocForCallable(d, { checkInNumber }),
         // 매월 지정일 납부 학생의 다음 납부 청구서(조정 반영 금액·납부 여부)
         tuitionInvoice: invoiceSummaries.get(d.id) ?? null,
         // 다니는 반(종강 제외) — 이름·수업 시간만
@@ -269,7 +269,7 @@ export const listParentChildrenStudents = onCall(
       ok: true as const,
       accountStatus: "active" as const,
       students,
-      kiosk: { requireStudentCheckInPin },
+      kiosk: { checkInNumberEnabled },
     };
   },
 );

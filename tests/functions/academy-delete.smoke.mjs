@@ -121,7 +121,12 @@ for (const [p, v] of [
   [`${st}/attendanceRecords/2026-11-01`, { status: "present" }],
   [`${st}/tuitionInvoices/2026-11`, { amount: 1 }],
   [`${st}/sessionLogs/l1`, { n: 1 }],
-  [`${st}/serverSecrets/checkIn`, { pinHash: "x" }],
+  [`${st}/serverSecrets/checkIn`, { pinHash: "x" }], // 옛 학부모 PIN(폐지) — 학원 삭제가 함께 지움
+  [`${st}/serverSecrets/checkInNumber`, { number: "4821" }], // 3-D 출첵번호 역방향
+  [`academies/${D}/checkInNumbers/4821`, { studentId: "s1" }], // 3-D 번호표
+  [`academies/${D}/kioskDevices/dev1`, { name: "키오스크 1" }], // 3-D 기기
+  [`academies/${D}/secrets/kiosk`, { passwordVersion: 1, deviceIds: ["dev1"] }], // 3-D 비밀번호·기기 기준
+  [`academies/${D}/meta/kioskSettings`, { checkInNumberEnabled: true, passwordSet: true }],
   [`academies/${D}/studentNotes/s1`, { text: "메모" }],
   [`academies/${D}/attendance/a1`, { studentId: "s1" }],
   [`academies/${D}/classes/c1`, { name: "반", teacherUids: [S], status: "active" }],
@@ -142,6 +147,9 @@ for (const [p, v] of [
   [`_pushRateLimits/departure_${D}_s1`, { n: 1 }], // 3-B 하원 하루 10회 키
   [`_pushRateLimits/attendance_${D}0_s1`, { n: 1 }], // 다른 학원(접두가 비슷) — 남아야 함
 ]) await db.doc(p).set(v);
+// 3-D 키오스크 Auth 계정(`kiosk_{학원ID}`) — 학원 삭제가 지움. 다른 학원 접두와 비슷한 계정은 유지
+await adminAuth().createUser({ uid: `kiosk_${D}` });
+await adminAuth().createUser({ uid: `kiosk_${D}0` });
 const signupHashes = (await db.collection("signupLinks").where("academyId", "==", D).get()).docs.map((d) => d.id);
 assert.ok(signupHashes.length >= 2);
 
@@ -170,6 +178,8 @@ assert.equal((await db.doc(`_pushRateLimits/class_attendance_${D}_c1_s1`).get())
 assert.equal((await db.doc(`_pushRateLimits/departure_${D}_s1`).get()).exists, false);
 assert.equal((await db.doc(`_pushRateLimits/attendance_${D}0_s1`).get()).exists, true, "비슷한 접두의 다른 학원은 유지");
 assert.equal((await db.doc(`_academyDeletions/${D}`).get()).exists, false, "삭제 표시 정리");
+assert.ok(await authGone(`kiosk_${D}`), "키오스크 Auth 계정 삭제");
+assert.equal((await adminAuth().getUser(`kiosk_${D}0`)).uid, `kiosk_${D}0`, "다른 학원의 키오스크 계정은 유지");
 for (const u of [P, S, K]) {
   assert.ok(await authGone(u), `멤버 Auth ${u}`);
   assert.equal((await db.doc(`users/${u}`).get()).exists, false);

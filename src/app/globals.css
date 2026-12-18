@@ -1,5 +1,8 @@
 @import "tailwindcss";
 
+/* 3-D 키오스크 — 가로 태블릿(왼쪽 입력·오른쪽 목록 2단). 휴대폰 가로(높이 440px 이하)·세로 화면은 해당 없음 */
+@custom-variant kiosk-wide (@media (orientation: landscape) and (min-width: 900px) and (min-height: 500px));
+
 /* TEMP: 다크모드 디자인 확정 전까지 비활성화 */
 @variant dark (&:where(.__dark_disabled__, .__dark_disabled__ *));
 

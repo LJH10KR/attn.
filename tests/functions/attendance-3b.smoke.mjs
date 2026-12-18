@@ -363,9 +363,14 @@ assert.equal(await notifCount(), before);
       mode: "kiosk", academyId: A, studentId: sid, sender,
       studentData: (await db.doc(`academies/${A}/students/${sid}`).get()).data(),
     });
-  await assert.rejects(kiosk("s11"), /오늘 등원 기록이 없어요\. 선생님께 말씀해 주세요\./);
+  // 3-D D8-2: 키오스크 모드는 던지지 않고 결과로 돌려준다(등원 기록 없음·미등원 날 모두 같은 문구)
+  const noArrival = await kiosk("s11");
+  assert.equal(noArrival.blocked, "no_arrival");
+  assert.equal(noArrival.changed, false);
+  assert.equal(noArrival.message, "오늘 등원 기록이 없어 하원 처리할 수 없습니다. 선생님께 말씀해 주세요.");
   await arrive("s11", "absent");
-  await assert.rejects(kiosk("s11"), /오늘 등원 기록이 없어요/);
+  assert.equal((await kiosk("s11")).blocked, "no_arrival");
+  assert.equal(await notifCount({ studentId: "s11", context: "departure" }), 0, "막힌 하원은 알림 없음");
   await arrive("s11", "present");
   await arrivalRef("s11", TODAY).update({ billedInvoicePeriod: "2026-11" });
   const k1 = await kiosk("s11");

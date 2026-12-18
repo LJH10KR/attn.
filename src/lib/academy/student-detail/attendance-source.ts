@@ -24,6 +24,8 @@ export type StudentAttendanceRow = {
   reason: AbsenceReason | null;
   note: string;
   recordedByRole: string;
+  /** 3-D 키오스크로 등원한 기록의 기기 이름("키오스크 1") — 직원 기록·직원이 다시 쓴 기록은 빈 문자열 */
+  kioskDeviceName: string;
   /** 결석 차감이 반영된 청구서(YYYY-MM) — 있으면 수정·삭제 잠금 */
   billedInvoicePeriod: string | null;
   /** 등원 시각(2-I 이후 기록만) */
@@ -90,6 +92,7 @@ export async function loadStudentAttendance(
       reason: isAbsenceReason(x.reason) ? x.reason : null,
       note: typeof x.note === "string" ? x.note : "",
       recordedByRole: typeof x.recordedByRole === "string" ? x.recordedByRole : "",
+      kioskDeviceName: typeof x.kioskDeviceName === "string" ? x.kioskDeviceName : "",
       billedInvoicePeriod:
         typeof x.billedInvoicePeriod === "string" && x.billedInvoicePeriod ? x.billedInvoicePeriod : null,
       arrivedAtMs: x.arrivedAt && typeof x.arrivedAt.toMillis === "function" ? x.arrivedAt.toMillis() : null,

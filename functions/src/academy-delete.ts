@@ -3,6 +3,7 @@ import { HttpsError, onCall } from "firebase-functions/v2/https";
 import { academyDeletionRef } from "./lib/academy-deletion-state";
 import { deleteAcademyCompletely } from "./lib/academy-delete";
 import { assertRecentAuth } from "./lib/recent-auth";
+import { assertNotKiosk } from "./lib/kiosk-auth";
 
 /**
  * 원장 학원 삭제(2-N N6~N8) — 관리자 삭제와 같은 전체 정리(`deleteAcademyCompletely`, 결제 기록 포함, 즉시 파기).
@@ -32,6 +33,7 @@ export const deleteOwnerAcademy = onCall({ timeoutSeconds: 540 }, async (request
   if (!uid) {
     throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
   }
+  assertNotKiosk(request.auth?.token);
   const academyId = requireAcademyDocumentId(request.data?.academyId);
   const confirmName = typeof request.data?.confirmName === "string" ? request.data.confirmName.trim() : "";
 

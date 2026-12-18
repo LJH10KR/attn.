@@ -5,6 +5,7 @@ import {
   verifyEmailVerificationOtpForUid,
   type EmailVerificationPurpose,
 } from "./lib/email-verification-otp";
+import { assertNotKiosk } from "./lib/kiosk-auth";
 
 /**
  * 원장 가입 이메일 인증 코드(6자리). 학부모 이메일 인증(purpose "parent")은 2-L에서 없어졌다 —
@@ -25,6 +26,7 @@ export const issueEmailVerificationOtp = onCall(async (request) => {
   if (!request.auth?.uid) {
     throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
   }
+  assertNotKiosk(request.auth.token);
   const uid = request.auth.uid;
   parsePurpose(request.data?.purpose);
   const modeRaw: unknown = request.data?.mode;
@@ -56,6 +58,7 @@ export const verifyEmailVerificationOtp = onCall(async (request) => {
   if (!request.auth?.uid) {
     throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
   }
+  assertNotKiosk(request.auth.token);
   const code =
     typeof request.data?.code === "string" ? request.data.code.trim() : "";
   const purpose = parsePurpose(request.data?.purpose);

@@ -24,6 +24,7 @@ import { hasLoginSecret, passwordSecretFields } from "./lib/password-hash";
 import type { DocumentReference } from "firebase-admin/firestore";
 import { isParentLoginEmail, normalizeParentLoginEmail } from "./lib/parent-login-id";
 import { syncUserAdminProfile } from "./lib/firestore-cleanup";
+import { assertNotKiosk } from "./lib/kiosk-auth";
 
 function teacherAcademyIdFromMemberPath(path: string): string | null {
   const m = path.match(/^academies\/([^/]+)\/staff\//);
@@ -36,6 +37,7 @@ async function assertTeacherAuth(request: {
   if (!request.auth?.uid) {
     throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
   }
+  assertNotKiosk(request.auth.token);
   const uid = request.auth.uid;
   const token = request.auth.token;
   const claimAcademyId = typeof token.academyId === "string" ? token.academyId : "";
@@ -67,6 +69,7 @@ function assertParentAuth(request: {
   if (!request.auth?.uid) {
     throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
   }
+  assertNotKiosk(request.auth.token);
   const token = request.auth.token;
   if (token.role !== "parent") {
     throw new HttpsError("permission-denied", "학부모 계정만 수정할 수 있습니다.");
@@ -199,6 +202,7 @@ export const updateParentProfile = onCall(async (request) => {
   if (!request.auth?.uid) {
     throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
   }
+  assertNotKiosk(request.auth.token);
   const uid = request.auth.uid;
   const token = request.auth.token;
   if (token.role !== "parent") {
@@ -301,6 +305,7 @@ export const syncParentGoogleLink = onCall(async (request) => {
   if (!request.auth?.uid) {
     throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
   }
+  assertNotKiosk(request.auth.token);
   const uid = request.auth.uid;
   const token = request.auth.token;
   if (token.role !== "parent") {

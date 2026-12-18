@@ -195,6 +195,20 @@ const callMs = Date.now() - t0;
 assert.equal(rBig.createdCount, 200, JSON.stringify(rBig.results.filter((r) => !r.ok).slice(0, 3)));
 assert.equal(rBig.results.filter((r) => r.classAssigned).length, 20);
 assert.equal(new Set(rBig.results.map((r) => r.attnId)).size, 200, "학생 번호 겹침 없음");
+// 3-D 출첵번호 — 일괄 등록한 재원 원생 200명 모두 겹치지 않는 번호(번호표·역방향 짝), 발급 실패 0
+assert.equal(rBig.numberMissing, 0);
+{
+  const ids = rBig.results.map((r) => r.studentId);
+  const numbers = [];
+  for (let i = 0; i < ids.length; i += 100) {
+    const snaps = await db.getAll(...ids.slice(i, i + 100).map((id) => db.doc(`academies/${A}/students/${id}/serverSecrets/checkInNumber`)));
+    numbers.push(...snaps.map((sn) => sn.get("number")));
+  }
+  assert.equal(numbers.filter((n) => /^[1-9]\d{3}$/.test(n)).length, 200);
+  assert.equal(new Set(numbers).size, 200, "출첵번호 겹침 없음");
+  const ticket = await db.doc(`academies/${A}/checkInNumbers/${numbers[0]}`).get();
+  assert.equal(ticket.get("studentId"), ids[0]);
+}
 assert.equal((await db.collection(`academies/${A}/students`).count().get()).data().count, before + 200);
 const t1 = Date.now();
 await waitFor(

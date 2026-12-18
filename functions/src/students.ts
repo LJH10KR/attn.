@@ -7,6 +7,7 @@ import { academyOptionsRef, readOptionItems } from "./academy-options";
 import { assertPermission } from "./lib/academy-access";
 import { academyAcceptsWrites } from "./lib/academy-deletion-state";
 import { academySeqMetaPath, formatStudentAttnId } from "./lib/attn-id";
+import { ensureCheckInNumber } from "./lib/check-in-numbers";
 import { deleteStudentDocs } from "./lib/firestore-cleanup";
 import { parseOptionalKrPhone } from "./lib/kr-phone";
 import { parentDocRef, refreshParentLinkSummary, syncStudentPaymentParents } from "./lib/parent-links";
@@ -59,6 +60,21 @@ function parseOptionalDate(raw: unknown): string | null {
 function parseStatus(raw: unknown): StudentStatus {
   if (isStudentStatus(raw)) return raw;
   throw new HttpsError("invalid-argument", "원생 상태가 올바르지 않습니다.");
+}
+
+/** 3-D: 재원(enrolled) 원생이면 출첵번호를 보장한다 — 실패는 기록만 하고 저장 결과는 그대로 */
+async function ensureNumberQuietly(
+  db: admin.firestore.Firestore,
+  academyId: string,
+  studentId: string,
+  status: string,
+): Promise<void> {
+  if (status !== "enrolled") return;
+  try {
+    await ensureCheckInNumber(db, academyId, studentId, "auto");
+  } catch (e) {
+    logger.error("saveStudent: 출첵번호 발급 실패", { academyId, studentId, e });
+  }
 }
 
 /** 원생 추가(studentId 없음)·수정 */
@@ -120,6 +136,7 @@ export const saveStudent = onCall(async (request) => {
       }
       return newAttnId;
     });
+    await ensureNumberQuietly(db, academyId, ref.id, status);
     return { ok: true as const, studentId: ref.id, attnId };
   }
 
@@ -191,6 +208,8 @@ export const saveStudent = onCall(async (request) => {
       }),
     ),
   );
+  // 재원이 된(또는 재원인) 원생에게 출첵번호 — 멱등, 실패해도 저장은 유지(전체설정 › 출석 키오스크 › 번호 채우기로 메움)
+  await ensureNumberQuietly(db, academyId, studentId, status);
   return { ok: true as const, studentId, attnId, phoneNoticeCount: noticeParentUids.length };
 });
 

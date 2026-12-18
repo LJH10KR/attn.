@@ -1,3 +1,4 @@
+import { checkInTicketRefsForStudent } from "./check-in-numbers";
 import * as admin from "firebase-admin";
 import type { DocumentReference } from "firebase-admin/firestore";
 import { FieldValue } from "firebase-admin/firestore";
@@ -87,21 +88,6 @@ export async function deleteMemberLoginSecrets(
   await deleteCollectionDocs(db, `academies/${academyId}/${col}/${memberDocId}/secrets`);
 }
 
-export async function deleteStudentServerSecrets(
-  db: admin.firestore.Firestore,
-  academyId: string,
-  studentId: string,
-): Promise<void> {
-  const ref = db.doc(
-    `academies/${academyId}/students/${studentId}/serverSecrets/checkIn`,
-  );
-  try {
-    await ref.delete();
-  } catch {
-    /* optional */
-  }
-}
-
 type UserMembershipSummary = {
   role: "teacher" | "parent";
   academyId: string;
@@ -123,7 +109,7 @@ export async function syncUserAdminProfile(
   db: admin.firestore.Firestore,
   authUid: string,
 ): Promise<void> {
-  if (!authUid || authUid.startsWith("academy_")) return;
+  if (!authUid || authUid.startsWith("academy_") || authUid.startsWith("kiosk_")) return;
 
   const [teacherSnaps, parentSnaps] = await Promise.all([
     db.collectionGroup("staff").where("authUid", "==", authUid).limit(10).get(),
@@ -188,7 +174,7 @@ export async function purgeUserFirestoreData(
   db: admin.firestore.Firestore,
   userId: string,
 ): Promise<void> {
-  if (!userId || userId.includes("/") || userId.startsWith("academy_")) return;
+  if (!userId || userId.includes("/") || userId.startsWith("academy_") || userId.startsWith("kiosk_")) return;
 
   for (const sub of ["pushSubscriptions", "dashboardBellItems", "serverMirror"] as const) {
     await deleteCollectionDocs(db, `users/${userId}/${sub}`);
@@ -209,8 +195,11 @@ export async function purgeUserFirestoreData(
   }
 }
 
-/** 학생 하위 기록 컬렉션 — 학생·학원 삭제 때 함께 지운다 */
-const STUDENT_SUBCOLLECTIONS = ["attendanceRecords", "tuitionInvoices", "sessionLogs"] as const;
+/**
+ * 학생 하위 기록 컬렉션 — 학생·학원 삭제 때 함께 지운다.
+ * `serverSecrets`(3-D): 출첵번호 역방향 문서(`checkInNumber`)와 옛 학부모 출석 PIN(`checkIn`, 폐지)이 있을 수 있다.
+ */
+const STUDENT_SUBCOLLECTIONS = ["attendanceRecords", "tuitionInvoices", "sessionLogs", "serverSecrets"] as const;
 
 /**
  * 학생 문서 + serverSecrets + 하위 기록 + 학원 메모(studentNotes) + 반 출결(`attendance`, 2-I)·정정 이력(3-A) 삭제.
@@ -235,6 +224,8 @@ export async function deleteStudentDocs(
       }
     }
     refs.push(db.doc(`academies/${academyId}/studentNotes/${studentId}`));
+    // 3-D 출첵번호 반납 — 역방향 문서에서 번호를 읽어 번호표를 함께 지운다(역방향 문서는 아래 serverSecrets 정리가 지움)
+    refs.push(...(await checkInTicketRefsForStudent(db, academyId, studentId)));
     for (const sub of STUDENT_SUBCOLLECTIONS) {
       const subSnap = await db
         .collection(`academies/${academyId}/students/${studentId}/${sub}`)
@@ -242,9 +233,6 @@ export async function deleteStudentDocs(
       refs.push(...subSnap.docs.map((d) => d.ref));
     }
     refs.push(db.doc(`academies/${academyId}/students/${studentId}`));
-    refs.push(
-      db.doc(`academies/${academyId}/students/${studentId}/serverSecrets/checkIn`),
-    );
   }
   await batchDeleteRefs(db, refs);
 }

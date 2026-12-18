@@ -1,4 +1,5 @@
 import * as admin from "firebase-admin";
+import { ensureCheckInNumber } from "./lib/check-in-numbers";
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import * as logger from "firebase-functions/logger";
 import { academyOptionsRef, readOptionItems } from "./academy-options";
@@ -179,6 +180,7 @@ export const createStudentsBulk = onCall({ timeoutSeconds: 120 }, async (request
   }
 
   const created: { a: Accepted; studentId: string }[] = [];
+  let numberMissing = 0;
   for (let i = 0; i < accepted.length; i += WRITE_CONCURRENCY) {
     const chunk = accepted.slice(i, i + WRITE_CONCURRENCY);
     await Promise.all(
@@ -198,6 +200,13 @@ export const createStudentsBulk = onCall({ timeoutSeconds: 120 }, async (request
           );
           results[a.index] = { rowKey: a.rowKey, ok: true, studentId: ref.id, attnId, classAssigned: false };
           created.push({ a, studentId: ref.id });
+          // 3-D 출첵번호 — 원생 저장과 따로(실패해도 원생은 남는다, 멱등이라 번호 채우기로 메움)
+          try {
+            await ensureCheckInNumber(db, academyId, ref.id, "auto");
+          } catch (numberError) {
+            numberMissing += 1;
+            logger.error("createStudentsBulk: 출첵번호 발급 실패", { academyId, studentId: ref.id, numberError });
+          }
         } catch (e) {
           logger.error("createStudentsBulk: 원생 쓰기 실패", { academyId, rowKey: a.rowKey, e });
           results[a.index] = { rowKey: a.rowKey, ok: false, code: "write_failed", message: WRITE_FAILED_MSG };
@@ -250,5 +259,5 @@ export const createStudentsBulk = onCall({ timeoutSeconds: 120 }, async (request
     classAssigned: results.filter((r) => r.ok && r.classAssigned).length,
     ms: Date.now() - startedAt,
   });
-  return { ok: true as const, results, createdCount, failedCount: rows.length - createdCount };
+  return { ok: true as const, results, createdCount, failedCount: rows.length - createdCount, numberMissing };
 });
