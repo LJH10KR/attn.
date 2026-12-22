@@ -258,7 +258,7 @@ export function StudentAttendanceTab({
                               {Number(r.billedInvoicePeriod.slice(5))}월 청구 반영
                             </span>
                           ) : null}
-                          <span className="text-[10px] text-neutral-500">{roleLabel(r.recordedByRole)}</span>
+                          <span className="text-[10px] text-neutral-500">{roleLabel(r.recordedByRole)}{r.recordedByRole === "student_kiosk" && r.kioskDeviceName ? ` · ${r.kioskDeviceName}` : ""}</span>
                           {r.corrected ? <span className="text-[10px] text-sky-800">정정됨</span> : null}
                         </>
                       ) : (

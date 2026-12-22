@@ -36,6 +36,7 @@ import {
   PHONE_VERIFICATION_DOC_TTL_MS,
 } from "./lib/phone-verification-limits";
 import { hashSignupToken, parseSignupToken, resolveSignupLink } from "./lib/signup-links";
+import { assertNotKiosk } from "./lib/kiosk-auth";
 
 /**
  * 휴대폰 번호 확인(OCTOMO MO 방식, 2-L) — 코드 발급(`startPhoneVerification`)·조회(`checkPhoneVerification`).
@@ -58,6 +59,7 @@ function accountScopeFromAuth(request: CallableRequest): PhoneVerificationScope 
   if (!auth?.uid) {
     throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
   }
+  assertNotKiosk(auth.token);
   const role = auth.token.role;
   const academyId = typeof auth.token.academyId === "string" ? auth.token.academyId : "";
   if ((role !== "parent" && role !== "teacher") || !academyId) {
@@ -190,6 +192,7 @@ export const checkPhoneVerification = onCall(
   { ...ONE_SHOT_APP_CHECK_OPTIONS, secrets: [OCTOMO_API_KEY] },
   async (request): Promise<CheckResult> => {
     assertFreshAppCheck(request);
+    assertNotKiosk(request.auth?.token); // `request.auth`를 읽는 공개 함수(번호 변경 증표 확인) — 키오스크 계정은 쓸 수 없다
     const verificationId = request.data?.verificationId;
     if (!isVerificationId(verificationId)) {
       throw new HttpsError("invalid-argument", "확인 요청이 올바르지 않습니다.");

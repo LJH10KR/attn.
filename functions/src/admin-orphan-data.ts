@@ -4,6 +4,7 @@ import * as logger from "firebase-functions/logger";
 import { deleteAcademyCompletely } from "./lib/academy-delete";
 import { accountStillInUse } from "./lib/account-use";
 import { chunkArray, purgeUserFirestoreData } from "./lib/firestore-cleanup";
+import { academyIdOfKioskUid, isKioskUid } from "./lib/kiosk-auth";
 
 /**
  * 운영 잔여 데이터 점검·정리(2-N N10, ★9) — 관리자 전용. `mode: "scan"`은 보고만, `"purge"`는 ①③④⑤를 정리하고 다시 점검.
@@ -92,7 +93,9 @@ async function scan(db: admin.firestore.Firestore, includeAuthUsers: boolean): P
 
   // ⑤ 사용자 문서·동의 기록(문서 없이 하위만 남은 users 경로 포함)
   const userRefs = await db.collection("users").listDocuments();
-  const missingUsers = await missingAuthUids(userRefs.map((r) => r.id).filter((id) => !id.startsWith("academy_")));
+  const missingUsers = await missingAuthUids(
+    userRefs.map((r) => r.id).filter((id) => !id.startsWith("academy_") && !isKioskUid(id)),
+  );
   const consentSnap = await db.collection("legalConsents").get();
   const missingConsents = await missingAuthUids(consentSnap.docs.map((d) => d.id));
 
@@ -104,6 +107,13 @@ async function scan(db: admin.firestore.Firestore, includeAuthUsers: boolean): P
       const page = await admin.auth().listUsers(1000, pageToken);
       for (const u of page.users) {
         if ((u.customClaims as Record<string, unknown> | undefined)?.admin === true) continue;
+        // 3-D 키오스크 계정(`kiosk_{학원ID}`) — 커스텀 토큰 클레임은 계정에 남지 않으므로 uid 접두로 판별.
+        // 학원 문서가 있으면 쓰임, 학원이 없는데 남은 계정만 고아로 보고한다.
+        const kioskAcademyId = academyIdOfKioskUid(u.uid);
+        if (kioskAcademyId !== null) {
+          if (!(await db.doc(`academies/${kioskAcademyId}`).get()).exists) unusedAuthUsers.push(u.uid);
+          continue;
+        }
         if (!(await accountStillInUse(db, u.uid))) unusedAuthUsers.push(u.uid);
       }
       pageToken = page.pageToken;

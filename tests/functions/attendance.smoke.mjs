@@ -11,13 +11,14 @@ import { initializeApp as initAdmin } from "firebase-admin/app";
 import { getAuth as adminAuth } from "firebase-admin/auth";
 import { getFirestore as adminDb, Timestamp } from "firebase-admin/firestore";
 import { initializeApp } from "firebase/app";
-import { connectAuthEmulator, getAuth, signInWithEmailAndPassword, signOut } from "firebase/auth";
+import { connectAuthEmulator, getAuth, signInWithCustomToken, signInWithEmailAndPassword, signOut } from "firebase/auth";
 import { connectFunctionsEmulator, getFunctions, httpsCallable } from "firebase/functions";
+import { openKioskSession } from "./_kiosk-session.mjs";
 
 const PROJECT = "demo-attn";
 initAdmin({ projectId: PROJECT });
 const db = adminDb();
-const A = "o9_att";
+const A = "o9_a2";
 
 const SEOUL_WEEKDAY = { Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6, Sun: 7 };
 const now = new Date();
@@ -224,15 +225,22 @@ assert.match((await lastBell("s8")).body, /\(수업 시간 15:00~16:00, 18:00~19
 
 // --- 키오스크 재체크인: 기록·알림 그대로 ---
 const kBefore = (await notifs("s1")).length;
-const kiosk1 = await call("submitKioskCheckIn", arrival("s1"));
-assert.equal(kiosk1.alreadyArrived, true);
+const ks = await openKioskSession({ call, as, owner, signOut, auth, signInWithCustomToken, academyId: A });
+await ks.enter();
+const kiosk1 = await ks.kcall("kioskCheckIn", { studentId: "s1", action: "arrive" });
+assert.equal(kiosk1.outcome, "already_arrived");
+assert.equal(kiosk1.message, "이미 등원 기록이 있습니다.");
 assert.equal((await notifs("s1")).length, kBefore);
-const kiosk2 = await call("submitKioskCheckIn", arrival("s5"));
-assert.equal(kiosk2.alreadyArrived, false);
+const kiosk2 = await ks.kcall("kioskCheckIn", { studentId: "s5", action: "arrive" });
+assert.equal(kiosk2.outcome, "arrived");
+assert.equal(kiosk2.studentName, "S5");
+await as(owner);
 const k5 = await arrivalDoc("s5");
 assert.equal(k5.status, "present");
 assert.equal(k5.via, "kiosk");
 assert.equal(k5.recordedByRole, "student_kiosk");
+assert.equal(k5.recordedByUid, `kiosk_${A}`, "기록자 uid = 키오스크 계정(직원 uid 아님)");
+assert.equal(k5.kioskDeviceName, "키오스크 1", "기기 이름이 기록에 남는다");
 assert.match((await lastBell("s5")).body, /^S5 학생이 안전하게 등원하였습니다\. /);
 
 // --- 등원 키 공유(B5): 하루 10회 세기(상태 바뀜)와 기간 결석 60초 쿨다운은 서로 막지 않는다 ---
@@ -336,8 +344,10 @@ assert.equal((await arrivalDoc("s7")).billedInvoicePeriod, PERIOD);
 await assert.rejects(call("recordStudentArrival", { ...arrival("s7"), status: "present" }), /결석 차감에 반영되어 있어 변경할 수 없습니다/);
 assert.equal((await call("recordStudentArrival", { ...arrival("s7"), status: "absent" })).changed, false, "같은 상태는 그대로");
 await assert.rejects(call("deleteStudentAttendanceRecord", { ...arrival("s7"), date: TODAY }), /결석 차감에 반영/);
-const kBilled = await call("submitKioskCheckIn", arrival("s7"));
-assert.equal(kBilled.alreadyArrived, false);
+await ks.enter();
+const kBilled = await ks.kcall("kioskCheckIn", { studentId: "s7", action: "arrive" });
+assert.equal(kBilled.outcome, "arrived");
+await as(owner);
 assert.match((await lastBell("s7")).body, /^S7 학생이 안전하게 등원하였습니다\./, "키오스크는 알림을 보냄");
 const s7rec = await arrivalDoc("s7");
 assert.equal(s7rec.status, "absent", "키오스크도 잠긴 기록은 그대로");

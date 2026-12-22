@@ -5,6 +5,7 @@ import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { pruneStalePushSubscriptions } from "./push-subscription-delivery";
 import { actorHasPermission, resolveAcademyActor } from "./lib/academy-access";
 import { readUidList } from "./lib/parent-recipients";
+import { assertNotKiosk } from "./lib/kiosk-auth";
 
 /**
  * 학부모 푸시 구독 동기화 — 토큰 저장/삭제는 Admin만 수행해 클라이언트 규칙과 무관하게 일관되게 유지합니다.
@@ -16,6 +17,7 @@ export const syncParentPushSubscription = onCall(async (request) => {
   if (!request.auth?.uid) {
     throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
   }
+  assertNotKiosk(request.auth.token);
   const uid = request.auth.uid;
   const enabled = Boolean(request.data?.enabled);
   const fcmTokenRaw = request.data?.fcmToken;
@@ -124,6 +126,7 @@ export const listAttendanceNotifications = onCall(async (request) => {
   if (!request.auth?.uid) {
     throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
   }
+  assertNotKiosk(request.auth.token);
   const { uid, token } = request.auth;
   const academyId =
     typeof request.data?.academyId === "string" ? request.data.academyId.trim() : "";
@@ -184,6 +187,7 @@ export const listAttendanceNotifications = onCall(async (request) => {
       parentUids?: unknown;
       senderRole?: unknown;
       senderUid?: unknown;
+      senderDeviceName?: unknown;
       source?: unknown;
       createdAt?: unknown;
     };
@@ -221,6 +225,8 @@ export const listAttendanceNotifications = onCall(async (request) => {
       parentUids: readUidList(x.parentUids),
       senderRole: typeof x.senderRole === "string" ? x.senderRole : "",
       senderUid: typeof x.senderUid === "string" ? x.senderUid : "",
+      /** 3-D 키오스크 기기 이름(키오스크가 처리한 기록만) */
+      senderDeviceName: typeof x.senderDeviceName === "string" ? x.senderDeviceName : "",
       source: typeof x.source === "string" ? x.source : "",
       createdAtMillis:
         x.createdAt && typeof (x.createdAt as { toMillis?: unknown }).toMillis === "function"
@@ -288,7 +294,7 @@ export const listAttendanceNotifications = onCall(async (request) => {
   const items = rawItems.map((item) => {
     let senderDisplayName: string;
     if (item.source === "student_kiosk" || item.senderRole === "student_kiosk") {
-      senderDisplayName = "키오스크";
+      senderDisplayName = item.senderDeviceName ? `키오스크 · ${item.senderDeviceName}` : "키오스크";
     } else if (item.senderRole === "teacher") {
       senderDisplayName = teacherNameMap.get(`${item.academyId}:${item.senderUid}`) ?? "선생님";
     } else if (item.senderRole === "owner") {

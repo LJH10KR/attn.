@@ -172,7 +172,7 @@ export function AcademyAttendanceLogPanel({
                   <div className="min-w-0">
                     <p className="text-[11px] text-neutral-600">
                       발신 {r.senderDisplayName}
-                      <span className="text-neutral-400"> ({roleLabel(r.senderRole)})</span>
+                      {r.senderRole === "student_kiosk" ? null : <span className="text-neutral-400"> ({roleLabel(r.senderRole)})</span>}
                     </p>
                     <p className="mt-0.5 text-[11px] text-neutral-500">
                       {r.muted ? "출결 설정에서 꺼 둔 알림이라 보내지 않았습니다." : `학부모 ${r.parentDisplayName}`}

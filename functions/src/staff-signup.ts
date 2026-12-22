@@ -4,6 +4,7 @@ import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { assertPermission } from "./lib/academy-access";
 import { assertFreshAppCheck, ONE_SHOT_APP_CHECK_OPTIONS, SIGNUP_APP_CHECK_OPTIONS } from "./lib/app-check";
 import { assertKrPhoneRequired } from "./lib/kr-phone";
+import { assertNotKiosk } from "./lib/kiosk-auth";
 import { parseRequiredConsents } from "./lib/legal-docs";
 import { assertPhoneProofUsable, readOptionalPhoneProof, signupProofExpectation } from "./lib/phone-proof";
 import { readPhoneProofInTx, verifiedPhoneFields, type PhoneProofExpectation } from "./lib/phone-verification";
@@ -59,6 +60,7 @@ export const checkStaffSignupLoginId = onCall(SIGNUP_APP_CHECK_OPTIONS, async (r
  */
 export const registerStaffSignup = onCall(ONE_SHOT_APP_CHECK_OPTIONS, async (request) => {
   assertFreshAppCheck(request);
+  assertNotKiosk(request.auth?.token); // 로그인 없이도 부르지만 `google` 방식은 request.auth를 읽는다
   const method = request.data?.method;
   if (method !== "password" && method !== "google") {
     throw new HttpsError("invalid-argument", "가입 방법을 선택해 주세요.");

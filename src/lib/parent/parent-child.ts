@@ -14,7 +14,8 @@ export type ParentChildVM = {
   /** 표시 학년(초3 등) */
   gradeLabel: string;
   classes: ParentChildClass[];
-  hasCheckInPin: boolean;
+  /** 3-D 출첵번호(4자리) — 켠 학원에서 번호가 있는 자녀만, 없으면 null */
+  checkInNumber: string | null;
   /** 청구 대상(재원) — 휴원 자녀는 결제 카드를 숨김 */
   billable: boolean;
   tuitionDueDayOfMonth: number | null;
@@ -34,7 +35,7 @@ export type ParentChildPayload = {
   gradeLabel?: string;
   status?: string;
   billable?: boolean;
-  hasCheckInPin?: boolean;
+  checkInNumber?: string | null;
   tuitionDueDayOfMonth?: number | null;
   tuitionAmount?: number | null;
   weeklySessionCount?: number | null;
@@ -76,7 +77,7 @@ export function parentChildFromPayload(
     name: s.name ?? "",
     gradeLabel: s.gradeLabel ?? "",
     classes: readClasses(s.classes),
-    hasCheckInPin: s.hasCheckInPin === true,
+    checkInNumber: typeof s.checkInNumber === "string" && /^\d{4}$/.test(s.checkInNumber) ? s.checkInNumber : null,
     billable: s.billable !== false,
     tuitionDueDayOfMonth: s.tuitionDueDayOfMonth ?? null,
     tuitionAmount: typeof s.tuitionAmount === "number" ? s.tuitionAmount : null,

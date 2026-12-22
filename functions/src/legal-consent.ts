@@ -2,6 +2,7 @@ import * as admin from "firebase-admin";
 import { FieldValue } from "firebase-admin/firestore";
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { hasCurrentConsents, LEGAL_DOC_VERSIONS, parseRequiredConsents } from "./lib/legal-docs";
+import { assertNotKiosk } from "./lib/kiosk-auth";
 
 /**
  * 원장 동의 기록(2-L) — `legalConsents/{uid}`(서버만, 클라이언트 접근 불가).
@@ -11,9 +12,10 @@ import { hasCurrentConsents, LEGAL_DOC_VERSIONS, parseRequiredConsents } from ".
  * 없으면(가입 직후 기록 실패·문서 개정) 동의 시트를 다시 띄워 `recordOwnerConsent`를 부른다.
  */
 
-function requireUid(request: { auth?: { uid: string } }): string {
+function requireUid(request: { auth?: { uid: string; token?: unknown } }): string {
   const uid = request.auth?.uid;
   if (!uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+  assertNotKiosk(request.auth?.token);
   return uid;
 }
 

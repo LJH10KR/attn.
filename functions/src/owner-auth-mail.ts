@@ -1,6 +1,7 @@
 import * as admin from "firebase-admin";
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { issueEmailVerificationOtpForUid } from "./lib/email-verification-otp";
+import { assertNotKiosk } from "./lib/kiosk-auth";
 
 if (!admin.apps.length) {
   admin.initializeApp();
@@ -12,6 +13,7 @@ export const sendOwnerSignupVerificationEmail = onCall(async (request) => {
   if (!uid) {
     throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
   }
+  assertNotKiosk(request.auth?.token);
 
   const user = await admin.auth().getUser(uid);
   const email = user.email?.trim().toLowerCase();

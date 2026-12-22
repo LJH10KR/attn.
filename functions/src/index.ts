@@ -146,13 +146,18 @@ export {
   onAcademyStudentDashboardMetaWritten,
   onAcademyTeacherDashboardMetaWritten,
 } from "./academy-dashboard-meta";
+// 3-D 키오스크 전용 로그인·출첵번호(옛 종료 PIN·학부모 출석 PIN 방식의 함수 5개는 삭제 — docs/stage3-handoff/3-D-plan.md 7장)
 export {
-  getAcademyKioskSettings,
-  updateAcademyKioskSettings,
-  verifyKioskExitPin,
-  submitKioskCheckIn,
-  setStudentCheckInPin,
+  kioskLogin,
+  kioskListStudents,
+  kioskFindByNumber,
+  kioskCheckIn,
+  kioskExit,
+  setKioskPassword,
+  updateKioskSettings,
+  removeKioskDevice,
 } from "./kiosk";
+export { reissueCheckInNumber, backfillCheckInNumbers } from "./kiosk-numbers";
 export { sendOwnerSignupVerificationEmail } from "./owner-auth-mail";
 export { startPhoneVerification, checkPhoneVerification } from "./phone-verification";
 export { getOwnerConsentState, recordOwnerConsent } from "./legal-consent";

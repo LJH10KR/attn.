@@ -26,7 +26,6 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { academyMenuPath } from "@/lib/academy/academy-routes";
 import type { AcademyPermission } from "@/lib/academy/permissions";
-import { SlideSwitch } from "@/components/ui/slide-switch";
 import { useAcademyOnboarding } from "@/lib/academy/use-academy-onboarding";
 
 const glassCard = "glass-card";
@@ -154,17 +153,15 @@ type AcademySummaryCounts = {
 
 /**
  * 학원 홈 — 1-E에서는 기존 홈을 새 레이아웃에 그대로 옮김(전면 개편은 5단계).
- * 키오스크 화면 자체는 학원 공통 레이아웃이 그린다.
+ * 출석 키오스크는 학원 화면 밖 전용 주소(`/kiosk`) — 켜는 곳은 기기의 키오스크 로그인, 설정은 전체설정 › 출석 키오스크(3-D).
  */
 export function AcademyHome() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { academyId, permissions, kiosk } = useAcademyShell();
+  const { academyId, permissions } = useAcademyShell();
   const { can } = permissions;
   const canLoadStats = can(HOME_STATS_PERMISSIONS);
   const summaryRows = SUMMARY_STAT_ROWS.filter((c) => can(c.permission));
-  // 키오스크 체크인·종료 PIN 확인은 서버가 출결 권한만 허용(종료 PIN 설정은 전체설정에서)
-  const canKiosk = can("lessons.attendance");
   // 2-M "시작하기" 체크리스트 — 원장만(M2-2)
   const isOwner = permissions.actor === "owner";
   const onboarding = useAcademyOnboarding(academyId, isOwner);
@@ -391,26 +388,6 @@ export function AcademyHome() {
             onShareAction={isOwner ? onParentLinkShared : undefined}
             qrOpenRequest={parentQrRequest}
           />
-        </section>
-      ) : null}
-      {canKiosk ? (
-        <section className="mt-6">
-          <div className={`${glassCard} flex items-center justify-between gap-4 px-4 py-3`}>
-            <div className="min-w-0">
-              <p className="text-sm font-semibold text-foreground">학원 출석 키오스크 모드 전환</p>
-              <p className="mt-0.5 text-xs text-neutral-500">
-                키오스크 모드로 전환하면 전용 출석 체크 화면이 표시됩니다.
-              </p>
-            </div>
-            <SlideSwitch
-              checked={false}
-              disabled={kiosk.busy}
-              ariaLabel="출석 키오스크 모드 전환"
-              onCheckedChangeAction={(next) => {
-                if (next) kiosk.requestOn();
-              }}
-            />
-          </div>
         </section>
       ) : null}
       {canLoadStats ? (

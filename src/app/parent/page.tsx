@@ -12,7 +12,7 @@ import { DashboardRoleHeader } from "@/components/dashboard/dashboard-role-heade
 import { RoleDashboardBootShell } from "@/components/dashboard/role-dashboard-boot-shell";
 import { StudentListSectionSkeleton } from "@/components/dashboard/student-list-section-skeleton";
 import { ParentAttendanceHistorySheet } from "@/components/parent/parent-attendance-history-sheet";
-import { ParentCheckInPinCard } from "@/components/parent/parent-check-in-pin-card";
+import { ParentCheckInNumber } from "@/components/parent/parent-check-in-number";
 import { ParentSessionBalanceCard } from "@/components/parent/parent-session-balance-card";
 import { ParentTuitionReminderCard } from "@/components/parent/parent-tuition-reminder-card";
 import { ParentPaymentHistory } from "@/components/parent/parent-payment-history";
@@ -43,7 +43,8 @@ import { useRoleLogout } from "@/lib/auth/use-role-logout";
 import { buildDashboardHeaderProfile } from "@/lib/ui/dashboard-header-profile";
 import { academyLabelForGreeting } from "@/lib/ui/dashboard-greetings";
 import { isLikelyIos, isStandaloneDisplayMode } from "@/lib/platform/ios-pwa";
-import { FirebaseError } from "firebase/app";import { ParentDeclineChildButton } from "@/components/parent/parent-decline-child";
+import { FirebaseError } from "firebase/app";
+import { ParentDeclineChildButton } from "@/components/parent/parent-decline-child";
 import { PARENT_CHILDREN_CHANGED_EVENT } from "@/components/parent/parent-phone-notice";
 
 const glassCard = "glass-card";
@@ -72,7 +73,7 @@ type ParentListPayload = {
   /** 서버가 읽은 계정 상태 — `pending_approval`이면 연결 대기 화면(토큰 클레임이 예전 값이어도) */
   accountStatus?: "active" | "pending_approval";
   students?: ParentChildPayload[];
-  kiosk?: { requireStudentCheckInPin?: boolean };
+  kiosk?: { checkInNumberEnabled?: boolean };
 };
 
 export default function ParentDashboardPage() {
@@ -103,8 +104,7 @@ export default function ParentDashboardPage() {
   const [listInitialLoading, setListInitialLoading] = useState(false);
   /** 승인 대기·연결 대기(연결된 자녀 0명) — 자녀 목록 대신 안내 화면 */
   const [linkWaiting, setLinkWaiting] = useState(false);
-  const [kioskRequirePin, setKioskRequirePin] = useState(false);
-  const [studentsWithPinMeta, setStudentsWithPinMeta] = useState<ParentChildVM[]>([]);
+  const [childList, setChildList] = useState<ParentChildVM[]>([]);
   /** 3-B 출결 기록 시트를 연 자녀 */
   const [historyChild, setHistoryChild] = useState<{ id: string; name: string } | null>(null);
   const [tuitionSettings, setTuitionSettings] =
@@ -245,8 +245,7 @@ export default function ParentDashboardPage() {
           list.sort(compareParentChildren);
           setLinkWaiting(payload?.accountStatus === "pending_approval");
           setStudents(list);
-          setStudentsWithPinMeta(list);
-          setKioskRequirePin(payload?.kiosk?.requireStudentCheckInPin === true);
+          setChildList(list);
           setListError(null);
           parentListLoadedUidRef.current = uid;
         } catch {
@@ -328,7 +327,7 @@ export default function ParentDashboardPage() {
   // 페이지 진입 시 미확인 납부 안내가 있는 학생을 찾아 모달 자동 오픈
   useEffect(() => {
     if (listInitialLoading || !academyId) return;
-    const candidate = studentsWithPinMeta.find(
+    const candidate = childList.find(
       (s) => s.hasPendingPaymentReminder && !shownReminderForRef.current.has(s.id),
     );
     if (!candidate || candidate.weeklySessionCount == null) return;
@@ -367,7 +366,7 @@ export default function ParentDashboardPage() {
       accountNumber: tuitionSettings?.accountNumber,
       accountHolder: tuitionSettings?.accountHolder,
     });
-  }, [studentsWithPinMeta, listInitialLoading, academyId, tuitionSettings]);
+  }, [childList, listInitialLoading, academyId, tuitionSettings]);
 
   const refreshChildrenList = useCallback(async () => {
     const auth = getFirebaseAuth();
@@ -398,8 +397,7 @@ export default function ParentDashboardPage() {
       list.sort(compareParentChildren);
       setLinkWaiting(payload?.accountStatus === "pending_approval");
       setStudents(list);
-      setStudentsWithPinMeta(list);
-      setKioskRequirePin(payload?.kiosk?.requireStudentCheckInPin === true);
+      setChildList(list);
       setListError(null);
     } catch {
       setListError(
@@ -636,7 +634,7 @@ export default function ParentDashboardPage() {
               지금 표시할 자녀가 없습니다. 자세한 내용은 학원에 문의해 주세요.
             </p>
           ) : (
-            studentsWithPinMeta.map((s) => (
+            childList.map((s) => (
               <div key={s.id} className={`p-4 ${glassCard}`}>
                 <p className="font-medium text-foreground">
                   {s.name}
@@ -662,13 +660,7 @@ export default function ParentDashboardPage() {
                 >
                   출결 기록 <span aria-hidden>›</span>
                 </button>
-                {kioskRequirePin ? (
-                  <ParentCheckInPinCard
-                    academyId={academyId!}
-                    student={s}
-                    onUpdatedAction={() => void refreshChildrenList()}
-                  />
-                ) : null}
+                {s.checkInNumber ? <ParentCheckInNumber number={s.checkInNumber} /> : null}
                 {!s.billable ? null : s.tuitionDueDayOfMonth ? (
                   <ParentTuitionReminderCard
                     studentId={s.id}

@@ -3,8 +3,22 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    /**
+     * 3-D — 키오스크 전용 로그인 토큰(커스텀 토큰 클레임 `kioskAcademyId`, 또는 uid가 `kiosk_`로 시작)은 어떤 규칙도 통과하지 못한다.
+     * uid 접두도 보는 이유(교차 검토 X2): 키오스크 세션에서 이메일·Google 로그인 수단을 연결하면 같은 uid로 클레임 없는 세션이 생긴다.
+     * `kiosk_` uid는 서버 `kioskLogin`만 만든다(다른 계정은 Firebase 자동 uid — `_` 없음).
+     * `isSignedIn()`을 거치지 않는 규칙은 없으므로(`request.auth != null`을 직접 쓰는 곳 없음) 이 한 곳으로
+     * `users/{uid}`·학원 데이터 전부가 막힌다. 키오스크는 키오스크 전용 서버 함수로만 데이터를 받는다.
+     * 키 없는 일반 토큰이 오류로 거부되지 않게 `keys().hasAny`로 판별(`isAdmin`과 같은 방식).
+     */
+    function isKioskToken() {
+      return request.auth != null
+        && (request.auth.token.keys().hasAny(['kioskAcademyId'])
+            || request.auth.uid.matches('^kiosk_.*'));
+    }
+
     function isSignedIn() {
-      return request.auth != null;
+      return request.auth != null && !isKioskToken();
     }
 
     /** 서비스 운영자 — Custom Claim `admin: true` (키 없을 때 `.admin` / `.get` 접근은 에뮬레이터에서 오류 날 수 있어 hasAny로 가드) */
@@ -257,10 +271,27 @@ service cloud.firestore {
         allow write: if false;
       }
 
-      /** 출석 키오스크 설정(해시·잠금) — Functions만 쓰기, 공개 필드만 읽기 */
+      /**
+       * 출석 키오스크 설정(3-D — 출첵번호 사용·비밀번호 설정 여부) — Functions만 쓰기, 원장·전체설정만 읽기.
+       * 비밀번호 해시는 여기 없고 `secrets/kiosk`(서버 전용)에 있다.
+       */
       match /meta/kioskSettings {
-        allow read: if isAdmin()
-          || hasAnyPermission(academyId, ['lessons.attendance', 'settings.general']);
+        allow read: if isAdmin() || hasPermission(academyId, 'settings.general');
+        allow write: if false;
+      }
+
+      /** 키오스크 기기 등록(3-D, 최대 3대) — 설정 화면 기기 목록. 쓰기는 Functions만 */
+      match /kioskDevices/{deviceId} {
+        allow read: if isAdmin() || hasPermission(academyId, 'settings.general');
+        allow write: if false;
+      }
+
+      /**
+       * 출첵번호 번호표(3-D, 문서 ID = 번호 4자리 → `{studentId}`) — 원장·전체설정만 읽기(학생 상세에서 `studentId ==`).
+       * 선생님은 못 본다(그래서 번호를 학생 문서에 두지 않는다). 쓰기는 Functions만.
+       */
+      match /checkInNumbers/{number} {
+        allow read: if isAdmin() || hasPermission(academyId, 'settings.general');
         allow write: if false;
       }
 

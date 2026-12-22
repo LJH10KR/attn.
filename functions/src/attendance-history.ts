@@ -6,6 +6,7 @@ import { lessonRecordsCol } from "./lesson-records";
 import { classStatusOf, formatSeoulHHmm, seoulDateString, type ClassStatus } from "./lib/attendance-rules";
 import { readUidList } from "./lib/parent-recipients";
 import { normalizeStudentStatus } from "./lib/student-profile";
+import { assertNotKiosk } from "./lib/kiosk-auth";
 
 /**
  * 3-B 학부모 앱 자녀 출결 기록(B8, 계획 ★13·P2) — Callable로만 읽는다(규칙은 그대로, 학부모는 출결 문서를 못 읽음).
@@ -53,6 +54,7 @@ const DENIED_MESSAGE = "연결된 자녀의 출결 기록만 볼 수 있습니�
 
 export const getStudentAttendanceHistory = onCall(async (request) => {
   if (!request.auth?.uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+  assertNotKiosk(request.auth.token);
   const uid = request.auth.uid;
   const data = (request.data ?? {}) as Record<string, unknown>;
   const academyId = requireId(data.academyId);

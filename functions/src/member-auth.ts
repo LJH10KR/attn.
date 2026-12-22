@@ -25,6 +25,7 @@ import {
 import { normalizePermissionList } from "./lib/permissions";
 import { parentStatusFromLinks, readLinkedStudentIdsInTx } from "./lib/parent-links";
 import { memberPasswordResetViolation, staffAccountChangeViolation } from "./lib/role-policy";
+import { assertNotKiosk } from "./lib/kiosk-auth";
 
 /** 로그인 실패 응답 — 없는 ID·다른 역할의 ID·비밀번호 없음·틀린 비밀번호 모두 같은 코드·문구(계정 존재 여부를 알 수 없게) */
 const LOGIN_FAILED_MSG = "로그인 ID 또는 비밀번호가 올바르지 않습니다.";
@@ -188,6 +189,7 @@ export const reauthenticateMember = onCall(async (request) => {
   if (!request.auth?.uid) {
     throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
   }
+  assertNotKiosk(request.auth.token);
   const { uid, token } = request.auth;
   const role = token.role === "parent" ? "parent" : token.role === "teacher" ? "teacher" : null;
   const academyId = typeof token.academyId === "string" ? token.academyId : "";
@@ -221,6 +223,7 @@ export const signInTeacherGoogle = onCall(async (request) => {
   if (!request.auth?.uid) {
     throw new HttpsError("unauthenticated", "Google 로그인 후 다시 시도해 주세요.");
   }
+  assertNotKiosk(request.auth.token);
   const uid = request.auth.uid;
 
   const user = await admin.auth().getUser(uid);
@@ -287,6 +290,7 @@ export const completeMemberFirstLogin = onCall(async (request) => {
   if (!request.auth?.uid) {
     throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
   }
+  assertNotKiosk(request.auth.token);
   const uid = request.auth.uid;
   const newPassword =
     typeof request.data?.newPassword === "string" ? request.data.newPassword : "";

@@ -3,6 +3,7 @@ import { Geist_Mono } from "next/font/google";
 import { Noto_Sans_KR } from "next/font/google";
 import { headers } from "next/headers";
 import { BootOverlayProvider } from "@/components/boot/boot-overlay";
+import { KioskSessionGuard } from "@/components/kiosk/kiosk-session-guard";
 import "./globals.css";
 
 const notoSansKr = Noto_Sans_KR({
@@ -35,7 +36,10 @@ export default async function RootLayout({
       <body
         className={`${notoSansKr.variable} ${geistMono.variable} font-sans antialiased`}
       >
-        <BootOverlayProvider>{children}</BootOverlayProvider>
+        <BootOverlayProvider>
+          <KioskSessionGuard />
+          {children}
+        </BootOverlayProvider>
       </body>
     </html>
   );

@@ -20,6 +20,7 @@ import {
 import { readOptionalPhoneProof } from "./lib/phone-proof";
 import { isAccountPhoneVerified } from "./lib/phone-verification";
 import { deriveGuardianFields, readGuardians } from "./lib/student-guardians";
+import { assertNotKiosk } from "./lib/kiosk-auth";
 
 /**
  * 학부모 본인 동작(2-L) — "내 자녀가 아니에요"(L1-3), 학원 번호 변경 안내 창 처리(L3-1-2, `resolveParentPhoneNotice`).
@@ -29,6 +30,7 @@ function requireParent(request: CallableRequest): { uid: string; academyId: stri
   if (!request.auth?.uid) {
     throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
   }
+  assertNotKiosk(request.auth.token);
   const token = request.auth.token;
   const academyId = typeof token.academyId === "string" ? token.academyId : "";
   if (token.role !== "parent" || !academyId) {

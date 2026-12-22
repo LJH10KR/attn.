@@ -1,6 +1,6 @@
 "use client";
 
-import { KioskKeypadButton, KioskKeypadShell } from "@/components/academy/kiosk-keypad-shell";
+import { KioskKeypadButton, KioskKeypadShell } from "@/components/kiosk/kiosk-keypad-shell";
 
 const ROWS = [
   ["1", "2", "3"],
@@ -9,13 +9,14 @@ const ROWS = [
 ] as const;
 
 type Props = {
+  inline?: boolean;
   onDigitAction: (digit: string) => void;
   onBackspaceAction: () => void;
 };
 
-export function KioskNumericKeypad({ onDigitAction, onBackspaceAction }: Props) {
+export function KioskNumericKeypad({ inline = false, onDigitAction, onBackspaceAction }: Props) {
   return (
-    <KioskKeypadShell>
+    <KioskKeypadShell inline={inline}>
       <div className="mx-auto flex max-w-lg flex-col gap-1.5">
         {ROWS.map((row, ri) => (
           <div key={ri} className="grid grid-cols-3 gap-1.5">

@@ -8,6 +8,7 @@ import { normalizePermissionList } from "./lib/permissions";
 import { staffAccountChangeViolation } from "./lib/role-policy";
 import { removeStaffMembership } from "./lib/account-membership";
 import { releaseAuthIfUnused } from "./lib/admin-user-cleanup";
+import { assertNotKiosk } from "./lib/kiosk-auth";
 
 /**
  * 직원 계정 — 활성 상태 조회, 승인(활성)·비활성·삭제.
@@ -64,6 +65,7 @@ export const getTeacherActivationState = onCall(
     if (!request.auth?.uid) {
       throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
     }
+    assertNotKiosk(request.auth.token);
     const { uid } = request.auth;
 
     const db = admin.firestore();

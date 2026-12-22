@@ -7,7 +7,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { closesBootOverlayItself, useBootOverlay } from "@/components/boot/boot-overlay";
 import { academyPath } from "@/lib/academy/academy-routes";
-import { activeKioskAcademyId } from "@/lib/academy/kiosk-student-rows";
+import { KIOSK_PATH, kioskAcademyIdOf } from "@/lib/kiosk/kiosk-claims";
 import { readLastAcademy } from "@/lib/academy/last-academy";
 import { isNetworkError, resolveStaffLanding } from "@/lib/academy/staff-landing";
 import { attnIdSortKey, compareAttnIdAsc } from "@/lib/attn-id-sort";
@@ -21,14 +21,13 @@ const OFFLINE = Symbol("offline");
 
 /**
  * `/academy`로만 들어왔을 때 갈 곳.
- * - 키오스크 중: 키오스크 학원 홈
+ * - 키오스크 전용 로그인 기기(3-D): `/kiosk`
  * - 원장: 마지막으로 보던 학원(지금도 소유한 경우) → 오너 대시보드와 같은 순서의 첫 학원 → 학원이 없으면 /owner
  * - 직원: 로그인 정보의 소속 학원 — 착지 판단은 `staff-landing.ts`(메뉴 없으면 /teacher, 활성 아니면 안내 화면)
  * - 연결 문제로 읽지 못하면 오류를 던짐(호출 측이 연결 확인 화면)
  */
 async function resolveAcademyEntry(user: User): Promise<string | null> {
-  const kioskAcademyId = activeKioskAcademyId();
-  if (kioskAcademyId) return academyPath(kioskAcademyId);
+  if (await kioskAcademyIdOf(user)) return KIOSK_PATH;
 
   const db = getFirebaseDb();
   const owned = await getDocs(

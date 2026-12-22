@@ -60,14 +60,25 @@ export function academyDashboardStatsPath(academyId: string): string {
   return `${academyPath(academyId)}/meta/${ACADEMY_DASHBOARD_STATS_DOC_ID}`;
 }
 
-/** `academies/{academyId}/meta/kioskSettings` — 출석 키오스크(Functions 전용 쓰기) */
+/** `academies/{academyId}/meta/kioskSettings` — 출석 키오스크 설정(3-D, Functions 전용 쓰기·원장·전체설정만 읽기) */
 export const ACADEMY_KIOSK_SETTINGS_DOC_ID = "kioskSettings" as const;
 
 export type AcademyKioskSettingsPublic = {
-  requireStudentCheckInPin: boolean;
-  exitPinConfigured: boolean;
-  exitPinLocked: boolean;
+  /** 출첵번호 사용(값이 없으면 켬 — 새 학원 기본) */
+  checkInNumberEnabled: boolean;
+  /** 키오스크 비밀번호를 정했는지 */
+  passwordSet: boolean;
 };
+
+/** `academies/{academyId}/kioskDevices/{기기ID}` — 등록된 키오스크 기기(최대 3대, 서버만 씀) */
+export type KioskDeviceDoc = {
+  name: string;
+  createdAt: Timestamp | null;
+  lastUsedAt: Timestamp | null;
+};
+
+/** `academies/{academyId}/checkInNumbers/{번호}` — 출첵번호 번호표(원장·전체설정만 읽기) */
+export type CheckInNumberDoc = { studentId: string };
 
 export function academyKioskSettingsPath(academyId: string): string {
   return `${academyPath(academyId)}/meta/${ACADEMY_KIOSK_SETTINGS_DOC_ID}`;
@@ -555,7 +566,7 @@ export function isAbsenceReason(raw: unknown): raw is AbsenceReason {
 /**
  * **등원 기록**(2-I) `academies/{academyId}/students/{studentId}/attendanceRecords/{YYYY-MM-DD}` — 학생·날짜당 1건,
  * present = 등원, absent = 미등원(사유 있는 미등원은 월정액 차감 근거).
- * 쓰기는 Functions(`recordStudentArrival`, `submitKioskCheckIn`, `recordStudentAbsences`,
+ * 쓰기는 Functions(`recordStudentArrival`, `kioskCheckIn`, `recordStudentAbsences`,
  * `deleteStudentAttendanceRecord`, 3-A `correctStudentArrival`·`updateAttendanceDetails`·`recordAttendanceBatch`)만,
  * 읽기는 출결·청구서 권한과 담당 선생님(학생 `teacherUids`). 날짜별 학원 전체 목록은 컬렉션 그룹(`academyId ==`·`date ==`,
  * 출결·청구서 권한만, 3-A).

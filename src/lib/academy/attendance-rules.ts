@@ -472,10 +472,37 @@ export const DEPARTURE_BLOCK_MESSAGES: Record<Exclude<DepartureBlock, "already_l
   absent_day: "오늘 미등원으로 기록된 학생이라 하원 처리할 수 없습니다.",
 };
 
-/** 키오스크 하원(H2) — 등원 기록이 없거나 미등원인 날 */
-export const DEPARTURE_KIOSK_NO_ARRIVAL_MESSAGE = "오늘 등원 기록이 없어요. 선생님께 말씀해 주세요.";
+/** 키오스크 하원(H2·3-D D8-2) — 등원 기록이 없거나 미등원인 날 */
+export const DEPARTURE_KIOSK_NO_ARRIVAL_MESSAGE = "오늘 등원 기록이 없어 하원 처리할 수 없습니다. 선생님께 말씀해 주세요.";
 
 export const ALREADY_LEFT_MESSAGE = "이미 하원 처리되었습니다.";
+
+/**
+ * 키오스크 등원·하원 결과(3-D D8) — 서버가 코드와 문구를 정하고 화면은 코드(`outcome`)로만 고른다.
+ * 기록 없음 → [등원]=arrived / [하원]=depart_no_arrival · 미등원 → [등원]=arrived(딸린 결석 되돌림, 3-C P1) / [하원]=depart_no_arrival ·
+ * 등원 → [등원]=already_arrived / [하원]=departed · 하원함 → [등원]=already_arrived / [하원]=already_departed
+ */
+export const KIOSK_OUTCOMES = [
+  "arrived",
+  "already_arrived",
+  "departed",
+  "already_departed",
+  "depart_no_arrival",
+  "not_enrolled",
+] as const;
+export type KioskOutcome = (typeof KIOSK_OUTCOMES)[number];
+
+export const KIOSK_ALREADY_ARRIVED_MESSAGE = "이미 등원 기록이 있습니다.";
+export const KIOSK_NOT_ENROLLED_MESSAGE = "재원 중인 원생만 출석할 수 있습니다. 학원에 문의해 주세요.";
+
+export const KIOSK_OUTCOME_MESSAGES: Record<KioskOutcome, string> = {
+  arrived: "등원 완료",
+  already_arrived: KIOSK_ALREADY_ARRIVED_MESSAGE,
+  departed: "하원 완료",
+  already_departed: ALREADY_LEFT_MESSAGE,
+  depart_no_arrival: DEPARTURE_KIOSK_NO_ARRIVAL_MESSAGE,
+  not_enrolled: KIOSK_NOT_ENROLLED_MESSAGE,
+};
 
 /** 하원이 있어 오늘 미등원·등원 취소를 막을 때(H3) */
 export function departureLockTodayMessage(cancelling: boolean): string {

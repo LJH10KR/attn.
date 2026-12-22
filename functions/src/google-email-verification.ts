@@ -2,6 +2,7 @@ import * as admin from "firebase-admin";
 import * as logger from "firebase-functions/logger";
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { googleEmailVerificationDecision } from "./lib/email-verification-policy";
+import { assertNotKiosk } from "./lib/kiosk-auth";
 
 /**
  * 3-A 후속 F2 — 연결된 Google 계정의 이메일이 계정 이메일과 같으면 Auth `emailVerified`를 true로.
@@ -17,6 +18,7 @@ export const confirmGoogleEmailVerified = onCall(async (request) => {
   if (!uid) {
     throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
   }
+  assertNotKiosk(request.auth?.token);
   const user = await admin.auth().getUser(uid);
   const decision = googleEmailVerificationDecision(user);
   if (decision === "verify") {

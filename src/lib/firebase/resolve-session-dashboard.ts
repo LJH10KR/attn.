@@ -5,6 +5,7 @@ import { doc, getDoc } from "firebase/firestore";
 import { httpsCallable } from "firebase/functions";
 import { resolveStaffLanding } from "@/lib/academy/staff-landing";
 import { isRoleLoginPath } from "@/lib/auth/login-routes";
+import { KIOSK_PATH, kioskAcademyIdFromClaims } from "@/lib/kiosk/kiosk-claims";
 import { activationPathFromState, type RoleActivationState } from "./activation-path";
 import {
   getFirebaseDbAfterAuthReady,
@@ -192,6 +193,8 @@ async function resolveKnownSessionDashboardPath(user: User): Promise<string | nu
   const generation = cacheGeneration(uid);
   const decisionPromise = (async (): Promise<string | null> => {
     const { claims } = await user.getIdTokenResult();
+    // 3-D 키오스크 전용 로그인 기기 — 이메일 없는 세션이라 아래 emailVerified 검사가 /login/owner로 보내지 않게 먼저
+    if (kioskAcademyIdFromClaims(claims)) return KIOSK_PATH;
     // 2-L 이전 이메일 인증 가입의 남은 학부모 계정(더 이상 만들지 않음) — 안내 화면
     if (claims.membershipStatus === "pending_email_verification") {
       return claims.role === "parent" ? "/parent/session?state=pending_email_verification" : null;

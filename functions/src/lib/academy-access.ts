@@ -6,6 +6,7 @@ import {
   normalizePermissionList,
   type AcademyPermission,
 } from "./permissions";
+import { assertNotKiosk } from "./kiosk-auth";
 
 /**
  * 학원 작업 주체.
@@ -78,6 +79,9 @@ export async function assertPermission(
   token: admin.auth.DecodedIdToken,
   required: AcademyPermission | readonly AcademyPermission[],
 ): Promise<AcademyActor> {
+  // 3-D: 키오스크 토큰은 어떤 학원 권한도 갖지 않는다(구조적으로도 원장·직원 문서가 없어 거부되지만 한 번 더)
+  assertNotKiosk(token);
+  assertNotKiosk({ uid });
   const actor = await resolveAcademyActor(db, academyId, uid);
   if (!actor || !actorHasPermission(actor, required)) {
     throw new HttpsError("permission-denied", "이 작업을 할 권한이 없습니다.");

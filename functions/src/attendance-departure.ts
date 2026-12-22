@@ -17,6 +17,7 @@ import {
 } from "./attendance";
 import { assertTodayTime, requireNotFutureDate, staffRefFor } from "./attendance-correct";
 import { actorHasPermission, resolveAcademyActor, type AcademyActor } from "./lib/academy-access";
+import { assertNotKiosk } from "./lib/kiosk-auth";
 import {
   assertCorrectionActor,
   correctionActorFromTx,
@@ -60,6 +61,8 @@ export type DepartureOutcome = {
   changed: boolean;
   /** 이미 하원이라 그대로(H3) */
   alreadyLeft: boolean;
+  /** 키오스크 모드만(3-D D8-2): 등원 기록이 없거나 미등원인 날이라 하원하지 않음 — 직원 버튼 모드는 던진다 */
+  blocked?: "no_arrival";
   message: string | null;
   notification: AttendanceNotifyOutcome | null;
 };
@@ -71,7 +74,7 @@ export type DepartureOutcome = {
 async function writeDeparture(
   db: admin.firestore.Firestore,
   params: { academyId: string; studentId: string; sender: AttendanceSender; via: DepartureVia; mode: "button" | "kiosk"; date: string },
-): Promise<{ changed: boolean }> {
+): Promise<{ changed: boolean; blocked?: "no_arrival" }> {
   const { academyId, studentId, sender, via, mode, date } = params;
   const ref = arrivalRecordRef(db, academyId, studentId, date);
   return db.runTransaction(async (tx) => {
@@ -79,10 +82,9 @@ async function writeDeparture(
     const block = departureBlock(arrivalSnapshotOf(snap));
     if (block === "already_left") return { changed: false };
     if (block) {
-      throw new HttpsError(
-        "failed-precondition",
-        mode === "kiosk" ? DEPARTURE_KIOSK_NO_ARRIVAL_MESSAGE : DEPARTURE_BLOCK_MESSAGES[block],
-      );
+      // 키오스크(3-D D8-2)는 안내 화면이라 오류가 아니라 결과로 돌려준다
+      if (mode === "kiosk") return { changed: false, blocked: "no_arrival" as const };
+      throw new HttpsError("failed-precondition", DEPARTURE_BLOCK_MESSAGES[block]);
     }
     tx.update(ref, {
       departed: true,
@@ -91,6 +93,9 @@ async function writeDeparture(
       leftByUid: sender.actorUid,
       leftByRole: sender.role,
       leftSource: sender.source,
+      // 3-D: 하원 처리 기기(키오스크) — 직원이 처리하면 지운다
+      leftKioskDeviceId: sender.device ? sender.device.id : FieldValue.delete(),
+      leftKioskDeviceName: sender.device ? sender.device.name : FieldValue.delete(),
       leftVia: via,
       updatedAt: FieldValue.serverTimestamp(),
     });
@@ -101,7 +106,8 @@ async function writeDeparture(
 /**
  * 오늘 하원 처리 — `recordStudentDeparture`·일괄·(3-D) 키오스크 공용.
  * - button: 권한 = 등원과 같음(원장·출결 권한·담당 선생님, 재원생), `date`는 화면 날짜(B1 — 오늘이 아니면 거부)
- * - kiosk: 권한·원생 확인은 키오스크 함수가 하고 `sender`·`studentData`를 넘긴다(3-D). 문구는 H2 키오스크 문구.
+ * - kiosk: 권한·원생 확인은 키오스크 함수가 하고 `sender`·`studentData`를 넘긴다(3-D). 등원 기록이 없거나 미등원이면 던지지 않고
+ *   `blocked: "no_arrival"`(D8-2 문구)로 돌려준다.
  */
 export async function recordDepartureCore(
   db: admin.firestore.Firestore,
@@ -130,6 +136,16 @@ export async function recordDepartureCore(
     via = "kiosk";
   }
   const result = await writeDeparture(db, { academyId, studentId, sender, via, mode: params.mode, date });
+  if (result.blocked) {
+    return {
+      ok: true,
+      changed: false,
+      alreadyLeft: false,
+      blocked: result.blocked,
+      message: DEPARTURE_KIOSK_NO_ARRIVAL_MESSAGE,
+      notification: null,
+    };
+  }
   if (!result.changed) {
     return { ok: true, changed: false, alreadyLeft: true, message: ALREADY_LEFT_MESSAGE, notification: null };
   }
@@ -150,6 +166,7 @@ export async function recordDepartureCore(
 /** 원장·출결 권한 직원·담당 선생님 — 오늘 하원(선택 입력 `date` = 화면 날짜) */
 export const recordStudentDeparture = onCall(async (request) => {
   if (!request.auth?.uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+  assertNotKiosk(request.auth.token); // 키오스크 하원은 `kioskCheckIn`만 — 이 버튼 경로는 직원·원장 전용
   const data = (request.data ?? {}) as Record<string, unknown>;
   const academyId = requireId(data.academyId);
   const studentId = requireId(data.studentId);

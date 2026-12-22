@@ -4,6 +4,7 @@ import { guardianRelationLabel, type StudentVM } from "@/lib/academy/student-row
 import type { AcademyOptionItem } from "@/lib/firebase/attn-schema";
 import { formatKrPhoneDisplay } from "@/lib/phone/kr-phone";
 import type { StudentNoteState } from "@/components/academy/student-detail/student-form-sheet";
+import { StudentCheckInNumber } from "@/components/academy/student-detail/student-check-in-number";
 
 const sectionClass = "rounded-2xl border border-neutral-200/80 bg-white/40 px-4 py-3";
 
@@ -12,8 +13,11 @@ export function StudentInfoTab({
   student,
   relations,
   note,
+  checkInNumber,
 }: {
   student: StudentVM;
+  /** 원장·전체설정 권한일 때만 학원 ID를 넘긴다 — 출첵번호 보기·재발급(3-D). 없으면 줄이 없다 */
+  checkInNumber?: { academyId: string } | null;
   relations: AcademyOptionItem[];
   /** null이면 메모를 볼 권한 없음 — 영역 자체를 숨김 */
   note: StudentNoteState | "loading" | null;
@@ -37,6 +41,9 @@ export function StudentInfoTab({
               <dd className="min-w-0 break-all text-right text-foreground">{row.value}</dd>
             </div>
           ))}
+          {checkInNumber && student.status !== "prospect" ? (
+            <StudentCheckInNumber academyId={checkInNumber.academyId} studentId={student.id} studentName={student.name} />
+          ) : null}
         </dl>
       </section>
 
