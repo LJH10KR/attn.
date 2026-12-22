@@ -12,6 +12,7 @@ import {
 } from "../lib/lib/check-in-numbers.js";
 import {
   afterMiss,
+  beginAttempt,
   EXIT_RULE,
   isLockedNow,
   lockRemainingMs,
@@ -120,6 +121,42 @@ describe("번호 오입력 제한 — 연속 5번 실패 → 30초, 성공하면
   });
 });
 
+describe("시도 전 판단 beginAttempt — 검증 전에 시도 수를 올려 동시 요청이 한도를 넘지 못한다(X1)", () => {
+  const t0 = 5_000_000;
+  it("끄기: 시도 1~4는 검증하고 5번째 시도는 검증하되 이미 잠근다(틀리면 잠금 응답)", () => {
+    let s = NO_ATTEMPTS;
+    for (let i = 1; i <= 4; i += 1) {
+      const d = beginAttempt(s, t0, EXIT_RULE);
+      assert.ok(d.allowed && !d.locksNow, `시도 ${i}`);
+      assert.equal(d.next.failures, i);
+      s = d.next;
+    }
+    const fifth = beginAttempt(s, t0, EXIT_RULE);
+    assert.ok(fifth.allowed && fifth.locksNow);
+    assert.deepEqual(fifth.next, { failures: 0, lockedUntilMs: t0 + 15 * 60_000 });
+  });
+  it("잠겨 있으면 거부(쓰지 않음) — 맞는 비밀번호도 마찬가지", () => {
+    const d = beginAttempt({ failures: 0, lockedUntilMs: t0 + 60_000 }, t0, EXIT_RULE);
+    assert.deepEqual(d, { allowed: false, retryAfterMs: 60_000 });
+  });
+  it("잠금이 풀리면 처음부터", () => {
+    const d = beginAttempt({ failures: 0, lockedUntilMs: t0 - 1 }, t0, EXIT_RULE);
+    assert.ok(d.allowed && !d.locksNow);
+    assert.deepEqual(d.next, { failures: 1, lockedUntilMs: null });
+  });
+  it("같은 상태에서 순서대로 읽고 쓰면(트랜잭션 직렬화) 검증 가능 횟수는 정확히 5", () => {
+    let s = NO_ATTEMPTS;
+    let verified = 0;
+    for (let i = 0; i < 30; i += 1) {
+      const d = beginAttempt(s, t0, EXIT_RULE);
+      if (!d.allowed) continue;
+      verified += 1;
+      s = d.next;
+    }
+    assert.equal(verified, 5);
+  });
+});
+
 describe("키오스크 학원 ID 입력 정리(P2) — 태블릿 자판 대문자·공백·o를 0으로", () => {
   it("\" O3_A1 \"·\"03_a1\"·\"o3_a1\" → o3_a1", () => {
     for (const raw of [" O3_A1 ", "03_a1", "o3_a1", "O3_a1\n", "03_A1"]) assert.equal(normalizeKioskAcademyId(raw), "o3_a1");
@@ -140,6 +177,15 @@ describe("키오스크 학원 ID 입력 정리(P2) — 태블릿 자판 대문�
     assert.equal(academyIdOfKioskUid("user1"), null);
     assert.ok(isKioskToken({ role: "kiosk", kioskAcademyId: "o3_a1" }));
     assert.ok(!isKioskToken({ role: "teacher", academyId: "o3_a1" }) && !isKioskToken(null) && !isKioskToken({ kioskAcademyId: "" }));
+  });
+  it("X2: 클레임이 없어도 uid가 kiosk_로 시작하면 키오스크 토큰(연결된 로그인 수단 세션)", () => {
+    assert.ok(isKioskToken({ uid: "kiosk_o3_a1" }));
+    assert.ok(isKioskToken({ uid: "kiosk_o3_a1", email: "x@t.dev" }));
+    assert.ok(isKioskToken({ uid: "kiosk_o3_a1", kioskAcademyId: "o3_a1" }));
+    // Firebase 자동 uid·다른 접두는 해당 없음
+    for (const uid of ["abc123XYZ", "academy_o3_a1", "kiosk", "xkiosk_o3_a1", "Kiosk_o3_a1", "", undefined, 5]) {
+      assert.ok(!isKioskToken({ uid }), String(uid));
+    }
   });
 });
 

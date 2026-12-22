@@ -17,7 +17,7 @@ import {
   type KioskNumberResult,
   type KioskRoster,
 } from "@/lib/kiosk/kiosk-api";
-import { searchKioskStudents, kioskStudentSubtitle, type KioskSearchMode, type KioskStudent } from "@/lib/kiosk/kiosk-search";
+import { KIOSK_PHONE_DIGITS, searchKioskStudents, kioskStudentSubtitle, type KioskSearchMode, type KioskStudent } from "@/lib/kiosk/kiosk-search";
 
 /** 목록을 새로 받는 간격 — 첫 화면에서 마지막 수신 뒤 15분(원생 추가·퇴원이 그날 안에 반영) */
 const ROSTER_REFRESH_MS = 15 * 60 * 1000;
@@ -143,7 +143,9 @@ export function KioskHome({ deviceId, onSignedOut, onExited }: Props) {
   }, [lockLeft]);
 
   const trimmed = query.trim();
-  const showNameResults = activeMode !== "number" && trimmed.length > 0;
+  // 전화 찾기는 4자리를 다 쳐야 결과가 나온다 — 그 전에는 "결과 없음"이 아니라 안내
+  const phoneIncomplete = activeMode === "phone" && trimmed.length > 0 && trimmed.replace(/\D/g, "").length < KIOSK_PHONE_DIGITS;
+  const showNameResults = activeMode !== "number" && trimmed.length > 0 && !phoneIncomplete;
   const textResults = useMemo(
     () => (showNameResults && roster ? searchKioskStudents(roster.students, trimmed, activeMode as "name" | "phone") : []),
     [roster, trimmed, activeMode, showNameResults],
@@ -309,6 +311,8 @@ export function KioskHome({ deviceId, onSignedOut, onExited }: Props) {
       ) : (
         <ul className="flex flex-col gap-2">{textResults.map(studentCard)}</ul>
       );
+  } else if (phoneIncomplete) {
+    results = <p className="py-12 text-center text-sm text-neutral-400">전화번호 끝 4자리를 모두 눌러 주세요.</p>;
   } else {
     results = null;
   }

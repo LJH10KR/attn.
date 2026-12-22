@@ -28,12 +28,24 @@ describe("이름 찾기", () => {
   });
 });
 
-describe("전화 끝 4자리 찾기", () => {
-  it("입력한 자리만큼 포함 여부(지금과 같음), 전화 없는 학생은 안 나옴", () => {
+describe("전화 끝 4자리 찾기 — 4자리를 다 쳐야 결과(X10)", () => {
+  it("4자리가 맞는 학생만 나오고, 없는 번호·전화 없는 학생은 안 나옴", () => {
     assert.deepEqual(searchKioskStudents(ROWS, "2222", "phone").map((r) => r.id), ["s1"]);
-    assert.deepEqual(searchKioskStudents(ROWS, "44", "phone").map((r) => r.id), ["s2"]);
+    assert.deepEqual(searchKioskStudents(ROWS, "4444", "phone").map((r) => r.id), ["s2"]);
     assert.deepEqual(searchKioskStudents(ROWS, "9999", "phone"), []);
-    assert.equal(matchesKioskStudent(ROWS[3], "1", "phone"), false);
+    assert.equal(matchesKioskStudent(ROWS[3], "1234", "phone"), false);
+  });
+  it("1~3자리는 맞는 학생이 있어도 결과 없음(재원생 목록을 훑지 못하게)", () => {
+    for (const q of ["2", "22", "222", "4", "44", "444", "6", "66", "666"]) {
+      assert.deepEqual(searchKioskStudents(ROWS, q, "phone"), [], `"${q}"`);
+    }
+    assert.equal(matchesKioskStudent(ROWS[0], "2", "phone"), false);
+    assert.equal(matchesKioskStudent(ROWS[0], "", "phone"), false);
+  });
+  it("4자리를 다 치면 나온다(숫자 아닌 글자·공백은 무시, 4자리를 넘으면 결과 없음)", () => {
+    assert.equal(matchesKioskStudent(ROWS[0], "2222", "phone"), true);
+    assert.equal(matchesKioskStudent(ROWS[0], " 22 22 ", "phone"), true);
+    assert.equal(matchesKioskStudent(ROWS[0], "12222", "phone"), false);
   });
   it("결과는 최대 40명", () => {
     const many = Array.from({ length: 60 }, (_, i) => row(`m${i}`, `학생${i}`, "1234"));

@@ -3,6 +3,7 @@ import { FieldValue } from "firebase-admin/firestore";
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { academySeqMetaPath, attnLoginIndexPath, formatParentAttnId } from "./lib/attn-id";
 import { assertFreshAppCheck, ONE_SHOT_APP_CHECK_OPTIONS, SIGNUP_APP_CHECK_OPTIONS } from "./lib/app-check";
+import { assertNotKiosk } from "./lib/kiosk-auth";
 import { consumeSignupQuota, resolveSignupLink } from "./lib/signup-links";
 import { assertKrPhoneRequired } from "./lib/kr-phone";
 import { parseRequiredConsents } from "./lib/legal-docs";
@@ -75,6 +76,7 @@ export const checkParentLoginIdAvailable = onCall(SIGNUP_APP_CHECK_OPTIONS, asyn
 
 /** 인증 — Google 가입 직전 상태(이메일·이미 가입 여부) */
 export const getParentSignupGoogleStatus = onCall(async (request) => {
+  assertNotKiosk(request.auth?.token); // 키오스크 계정(연결된 로그인 수단 세션 포함)은 가입 흐름에 쓸 수 없다
   if (!request.auth?.uid) {
     throw new HttpsError("unauthenticated", "Google 로그인 후 다시 시도해 주세요.");
   }
@@ -136,6 +138,7 @@ function readParentSignupProfile(data: Record<string, unknown> | undefined) {
  */
 export const registerParentGoogleSignup = onCall(ONE_SHOT_APP_CHECK_OPTIONS, async (request) => {
   assertFreshAppCheck(request);
+  assertNotKiosk(request.auth?.token);
   if (!request.auth?.uid) {
     throw new HttpsError("unauthenticated", "Google 로그인 후 다시 시도해 주세요.");
   }

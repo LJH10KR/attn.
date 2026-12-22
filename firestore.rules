@@ -4,14 +4,17 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     /**
-     * 3-D — 키오스크 전용 로그인 토큰(커스텀 토큰 클레임 `kioskAcademyId`)은 어떤 규칙도 통과하지 못한다.
+     * 3-D — 키오스크 전용 로그인 토큰(커스텀 토큰 클레임 `kioskAcademyId`, 또는 uid가 `kiosk_`로 시작)은 어떤 규칙도 통과하지 못한다.
+     * uid 접두도 보는 이유(교차 검토 X2): 키오스크 세션에서 이메일·Google 로그인 수단을 연결하면 같은 uid로 클레임 없는 세션이 생긴다.
+     * `kiosk_` uid는 서버 `kioskLogin`만 만든다(다른 계정은 Firebase 자동 uid — `_` 없음).
      * `isSignedIn()`을 거치지 않는 규칙은 없으므로(`request.auth != null`을 직접 쓰는 곳 없음) 이 한 곳으로
      * `users/{uid}`·학원 데이터 전부가 막힌다. 키오스크는 키오스크 전용 서버 함수로만 데이터를 받는다.
      * 키 없는 일반 토큰이 오류로 거부되지 않게 `keys().hasAny`로 판별(`isAdmin`과 같은 방식).
      */
     function isKioskToken() {
       return request.auth != null
-        && request.auth.token.keys().hasAny(['kioskAcademyId']);
+        && (request.auth.token.keys().hasAny(['kioskAcademyId'])
+            || request.auth.uid.matches('^kiosk_.*'));
     }
 
     function isSignedIn() {

@@ -54,6 +54,7 @@ beforeEach(async () => {
     await setDoc(doc(db, `users/${KIOSK_UID}`), { note: "있어도 못 읽는다" });
     await setDoc(doc(db, `users/${KIOSK_UID}/pushSubscriptions/s1`), { token: "x" });
     await setDoc(doc(db, `users/${KIOSK_UID}/dashboardBellItems/b1`), { kind: "x" });
+    await setDoc(doc(db, "users/plain-uid"), { note: "일반 사용자" });
   });
 });
 
@@ -67,8 +68,25 @@ describe("키오스크 토큰 — 아무것도 열지 않는다", () => {
     await assertFails(setDoc(doc(kiosk(), `users/${KIOSK_UID}/pushSubscriptions/s2`), { token: "y" }));
     await assertFails(getDoc(doc(kiosk(), `users/${KIOSK_UID}/dashboardBellItems/b1`)));
     await assertFails(deleteDoc(doc(kiosk(), `users/${KIOSK_UID}/dashboardBellItems/b1`)));
-    // 대조: 같은 uid여도 키오스크 클레임이 없는 토큰이면 지금까지처럼 본인 문서는 읽는다
-    await assertSucceeds(getDoc(doc(dbAs(KIOSK_UID), `users/${KIOSK_UID}`)));
+    // 대조: 일반 사용자는 본인 문서를 읽고 쓴다
+    await assertSucceeds(getDoc(doc(dbAs("plain-uid"), "users/plain-uid")));
+    await assertSucceeds(setDoc(doc(dbAs("plain-uid"), "users/plain-uid"), { note: "수정" }));
+  });
+
+  it("X2: 키오스크 클레임이 없어도 uid가 kiosk_ 로 시작하면(키오스크 계정에 로그인 수단을 연결한 세션) 똑같이 거부", async () => {
+    const linked = () => dbAs(KIOSK_UID); // 클레임 없음 — 이메일·Google 연결 뒤 로그인한 세션이 이 모양
+    await assertFails(getDoc(doc(linked(), `users/${KIOSK_UID}`)));
+    await assertFails(setDoc(doc(linked(), `users/${KIOSK_UID}`), { a: 1 }));
+    await assertFails(updateDoc(doc(linked(), `users/${KIOSK_UID}`), { a: 1 }));
+    await assertFails(setDoc(doc(linked(), `users/${KIOSK_UID}/pushSubscriptions/s2`), { token: "y" }));
+    await assertFails(getDoc(doc(linked(), `users/${KIOSK_UID}/dashboardBellItems/b1`)));
+    await assertFails(getDoc(doc(linked(), P())));
+    await assertFails(getDoc(doc(linked(), P("students", STUDENT))));
+    await assertFails(getDocs(collection(linked(), P("students"))));
+    await assertFails(getDoc(doc(linked(), P("checkInNumbers", "1234"))));
+    await assertFails(getDocs(collection(linked(), P("kioskDevices"))));
+    // 다른 학원의 키오스크 uid도 같다
+    await assertFails(getDoc(doc(dbAs("kiosk_o9_a9"), P("students", STUDENT))));
   });
 
   it("학원 문서·원생·출결·번호표·기기·설정·비밀번호 문서 전부 거부", async () => {

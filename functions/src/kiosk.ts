@@ -18,6 +18,7 @@ import {
   KIOSK_DEVICE_LIMIT_MESSAGE,
   KIOSK_LOGIN_FAILED_MESSAGE,
   KIOSK_MAX_DEVICES,
+  KIOSK_SIGNED_OUT_MESSAGE,
   KIOSK_PASSWORD_RE,
   KIOSK_WEAK_PASSWORD_MESSAGE,
   kioskDeviceRef,
@@ -30,6 +31,7 @@ import {
 import {
   afterMiss,
   attemptFields,
+  beginAttempt,
   EXIT_RULE,
   isLockedNow,
   lockRemainingMs,
@@ -92,6 +94,23 @@ function firstFreeDeviceName(used: ReadonlySet<string>): string {
 }
 
 // ── 로그인 ────────────────────────────────────────────────────────────────────
+
+/**
+ * 키오스크 Auth 계정에 연결된 로그인 수단(이메일·Google 등)이 있으면 풀어 둔다(교차 검토 X2 보강 — 방어는 uid 접두 판별이 본체).
+ * 키오스크 계정은 커스텀 토큰으로만 로그인한다. 실패해도 로그인은 막지 않는다(계정이 아직 없으면 처음 로그인이라 연결된 것도 없다).
+ */
+async function unlinkKioskSignInMethods(uid: string): Promise<void> {
+  try {
+    const user = await admin.auth().getUser(uid);
+    const providers = user.providerData.map((p) => p.providerId);
+    if (providers.length > 0) {
+      await admin.auth().updateUser(uid, { providersToUnlink: providers });
+      logger.warn("kioskLogin: 키오스크 계정에 연결된 로그인 수단을 해제", { uid, providers });
+    }
+  } catch (e) {
+    if ((e as { code?: string })?.code !== "auth/user-not-found") logger.warn("kioskLogin: 연결된 로그인 수단 확인 실패", { uid, e });
+  }
+}
 
 /**
  * 키오스크 로그인 — 로그인 없이 부르므로 App Check 1회용 토큰(2-L·2-M과 같게). 학원 ID(`o3_a1`) + 6자리 비밀번호.
@@ -159,6 +178,7 @@ export const kioskLogin = onCall(ONE_SHOT_APP_CHECK_OPTIONS, async (request) => 
     return { id, name };
   });
 
+  await unlinkKioskSignInMethods(kioskUid(academyId));
   const customToken = await admin.auth().createCustomToken(kioskUid(academyId), { role: "kiosk", kioskAcademyId: academyId });
   const academyName = academySnap!.get("name");
   return {
@@ -210,8 +230,10 @@ export const setKioskPassword = onCall(async (request) => {
     for (const id of ids) tx.delete(kioskDeviceRef(db, academyId, id));
   });
   // 안전망: 지금 기준(deviceIds)에 없는 남은 기기 문서만 정리 — 그 사이 새로 로그인한 기기는 건드리지 않는다
+  // 컬렉션을 **먼저** 읽고 기준(deviceIds)을 나중에 읽는다 — 그 사이 로그인한 기기는 기준에 있으므로 지우지 않는다(교차 검토 X6)
+  const deviceDocs = (await db.collection(`academies/${academyId}/kioskDevices`).get()).docs;
   const liveIds = new Set(readDeviceIds((await secretRef.get()).data()));
-  const strays = (await db.collection(`academies/${academyId}/kioskDevices`).get()).docs.filter((d) => !liveIds.has(d.id));
+  const strays = deviceDocs.filter((d) => !liveIds.has(d.id));
   await batchDeleteRefs(db, strays.map((d) => d.ref));
   // ② 설정 표시 + 옛 종료 PIN 필드 정리
   await kioskSettingsRef(db, academyId).set(
@@ -350,6 +372,8 @@ export const kioskFindByNumber = onCall(async (request) => {
   return db.runTransaction(async (tx) => {
     const now = Date.now();
     const deviceSnap = await tx.get(deviceRef);
+    // 읽는 사이 이 기기가 로그아웃(문서 삭제)됐으면 `tx.update`가 internal 오류가 되므로 로그아웃 응답으로
+    if (!deviceSnap.exists) throw new HttpsError("unauthenticated", KIOSK_SIGNED_OUT_MESSAGE, { reason: "kiosk_signed_out" });
     const state = readAttemptState(deviceSnap.data(), "number");
     if (isLockedNow(state, now)) {
       return { ok: true as const, status: "locked" as const, retryAfterSec: Math.ceil(lockRemainingMs(state, now) / 1000) };
@@ -421,7 +445,11 @@ export const kioskCheckIn = onCall(async (request) => {
   return result("departed", studentName);
 });
 
-/** 키오스크 끄기 — 비밀번호 6자리 확인 뒤 이 기기의 등록을 지운다(화면이 로그아웃). 오입력은 기기별로 5번 → 15분 */
+/**
+ * 키오스크 끄기 — 비밀번호 6자리 확인 뒤 이 기기의 등록을 지운다(화면이 로그아웃). 오입력은 기기별로 5번 → 15분.
+ * 시도 수는 비밀번호 검증 **전에** 기기 문서 트랜잭션에서 올리고 잠금도 그 안에서 판단한다(동시 요청이 한도를 넘겨 대입하지 못하게,
+ * 3-D 교차 검토 X1). 잠금 중이면 맞는 비밀번호도 거부한다. 맞으면 기기 등록과 기기 문서(카운터 포함)를 지운다.
+ */
 export const kioskExit = onCall(async (request) => {
   const data = (request.data ?? {}) as Record<string, unknown>;
   const db = admin.firestore();
@@ -430,24 +458,24 @@ export const kioskExit = onCall(async (request) => {
   if (!KIOSK_PASSWORD_RE.test(password)) throw new HttpsError("invalid-argument", "키오스크 비밀번호는 숫자 6자리입니다.");
 
   const deviceRef = kioskDeviceRef(db, session.academyId, session.device.id);
-  const [deviceSnap, secretSnap] = await db.getAll(deviceRef, kioskSecretRef(db, session.academyId));
-  const before = readAttemptState(deviceSnap!.data(), "exit");
-  if (isLockedNow(before, Date.now())) {
-    throw new HttpsError("resource-exhausted", exitLockedMessage(lockRemainingMs(before, Date.now())), { reason: "kiosk_exit_locked" });
+  const attempt = await db.runTransaction(async (tx) => {
+    const deviceSnap = await tx.get(deviceRef);
+    if (!deviceSnap.exists) throw new HttpsError("unauthenticated", KIOSK_SIGNED_OUT_MESSAGE, { reason: "kiosk_signed_out" });
+    const decision = beginAttempt(readAttemptState(deviceSnap.data(), "exit"), Date.now(), EXIT_RULE);
+    if (decision.allowed) tx.update(deviceRef, attemptFields(decision.next, "exit"));
+    return decision;
+  });
+  if (!attempt.allowed) {
+    throw new HttpsError("resource-exhausted", exitLockedMessage(attempt.retryAfterMs), { reason: "kiosk_exit_locked" });
   }
-  if (!(await verifyPassword(password, secretSnap!.get("passwordHash")))) {
-    const locked = await db.runTransaction(async (tx) => {
-      const fresh = await tx.get(deviceRef);
-      if (!fresh.exists) return false;
-      const next = afterMiss(readAttemptState(fresh.data(), "exit"), Date.now(), EXIT_RULE);
-      tx.update(deviceRef, attemptFields(next, "exit"));
-      return isLockedNow(next, Date.now());
-    });
-    if (locked) {
+  const secretSnap = await kioskSecretRef(db, session.academyId).get();
+  if (!(await verifyPassword(password, secretSnap.get("passwordHash")))) {
+    if (attempt.locksNow) {
       throw new HttpsError("resource-exhausted", exitLockedMessage(EXIT_RULE.lockMs), { reason: "kiosk_exit_locked" });
     }
     throw new HttpsError("permission-denied", "비밀번호가 맞지 않습니다.");
   }
+  // 맞음 — 기기 문서(시도 수·잠금 포함)를 지우므로 카운터를 따로 되돌릴 필요가 없다
   await removeDeviceTx(db, session.academyId, session.device.id);
   logger.info("kioskExit", { academyId: session.academyId, deviceId: session.device.id });
   return { ok: true as const };

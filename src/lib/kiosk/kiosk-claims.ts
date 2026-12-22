@@ -16,4 +16,13 @@ export async function kioskAcademyIdOf(user: User): Promise<string | null> {
   }
 }
 
+/**
+ * 키오스크 계정의 세션인가 — 클레임 **또는** uid 접두(`kiosk_`, 서버 `isKioskToken`과 같은 기준).
+ * 화면이 열릴 때 자동으로 로그아웃·정리하는 곳에서, 키오스크 기기를 주소창 이동만으로 로그아웃시키지 않기 위해 쓴다.
+ */
+export async function isKioskSessionUser(user: User): Promise<boolean> {
+  if (user.uid.startsWith("kiosk_")) return true;
+  return (await kioskAcademyIdOf(user)) !== null;
+}
+
 export const KIOSK_PATH = "/kiosk";

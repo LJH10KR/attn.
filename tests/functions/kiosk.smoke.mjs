@@ -9,7 +9,16 @@ import { initializeApp as initAdmin } from "firebase-admin/app";
 import { getAuth as adminAuth } from "firebase-admin/auth";
 import { getFirestore as adminDb, Timestamp } from "firebase-admin/firestore";
 import { initializeApp } from "firebase/app";
-import { connectAuthEmulator, getAuth, signInWithCustomToken, signInWithEmailAndPassword, signOut } from "firebase/auth";
+import {
+  connectAuthEmulator,
+  EmailAuthProvider,
+  getAuth,
+  linkWithCredential,
+  signInWithCustomToken,
+  signInWithEmailAndPassword,
+  signOut,
+} from "firebase/auth";
+import { connectFirestoreEmulator, doc as clientDoc, getDoc as clientGetDoc, getFirestore as clientDb, setDoc as clientSetDoc } from "firebase/firestore";
 import { connectFunctionsEmulator, getFunctions, httpsCallable } from "firebase/functions";
 
 const PROJECT = "demo-attn";
@@ -63,6 +72,8 @@ const auth = getAuth(app);
 connectAuthEmulator(auth, "http://127.0.0.1:9099", { disableWarnings: true });
 const fns = getFunctions(app, "asia-northeast3");
 connectFunctionsEmulator(fns, "127.0.0.1", 5001);
+const fdb = clientDb(app);
+connectFirestoreEmulator(fdb, "127.0.0.1", 8080);
 const call = (name, data) => httpsCallable(fns, name)(data).then((r) => r.data);
 const as = async (u) => {
   await signOut(auth);
@@ -502,6 +513,43 @@ await denied("deleteOwnerAcademy", { academyId: A, confirmName: "키오스크 �
 await denied("deleteAcademyStudent", { academyId: A, studentId: "s1" });
 assert.equal((await adminAuth().getUser(`kiosk_${A}`)).uid, `kiosk_${A}`, "키오스크 계정은 그대로");
 assert.equal((await db.doc(`academies/${A}`).get()).exists, true);
+
+// ───────── X2: 키오스크 세션에서 이메일 로그인 수단을 연결해도(같은 uid, 클레임 없음) 아무것도 열리지 않는다 ─────────
+{
+  const LINKED_EMAIL = "kiosk-linked@t.dev";
+  await linkWithCredential(auth.currentUser, EmailAuthProvider.credential(LINKED_EMAIL, "pass1234"));
+  await signOut(auth);
+  const cred = await signInWithEmailAndPassword(auth, LINKED_EMAIL, "pass1234");
+  assert.equal(cred.user.uid, `kiosk_${A}`, "같은 uid");
+  assert.equal((await cred.user.getIdTokenResult()).claims.kioskAcademyId, undefined, "클레임은 없다(연결 뒤 로그인한 세션)");
+  // 이 블록은 정확한 거부 문구로 확인한다(링크·App Check 등 다른 이유로 거부된 것을 통과로 치지 않게)
+  const KIOSK_FORBIDDEN = /키오스크 계정으로는 할 수 없는 작업입니다/;
+  const deniedAsKiosk = (name, data) => assert.rejects(call(name, data), KIOSK_FORBIDDEN, name);
+  await deniedAsKiosk("createAcademyEasy", { name: "연결 세션이 만드는 학원" });
+  assert.equal((await db.collection("academies").where("name", "==", "연결 세션이 만드는 학원").get()).size, 0);
+  await deniedAsKiosk("getAccountWithdrawalInfo", {});
+  await deniedAsKiosk("withdrawAccount", {});
+  await deniedAsKiosk("getOwnerConsentState", {});
+  await deniedAsKiosk("recordOwnerConsent", { consents: {} });
+  await deniedAsKiosk("syncParentPushSubscription", {});
+  await deniedAsKiosk("registerStaffSignup", { method: "google", token: "x" });
+  await deniedAsKiosk("registerParentGoogleSignup", { token: "x" });
+  await deniedAsKiosk("getParentSignupGoogleStatus", { token: "x" });
+  await deniedAsKiosk("recordStudentDeparture", { academyId: A, studentId: "s6" });
+  await assert.rejects(call("kioskListStudents", { deviceId: login7.deviceId }), /키오스크 계정만 사용할 수 있습니다/, "키오스크 함수도 거부(클레임 필수)");
+  await assert.rejects(clientGetDoc(clientDoc(fdb, `users/kiosk_${A}`)), /permission/i, "users 문서 읽기");
+  await assert.rejects(clientSetDoc(clientDoc(fdb, `users/kiosk_${A}`), { probe: true }), /permission/i, "users 문서 쓰기");
+  assert.equal((await db.doc(`users/kiosk_${A}`).get()).exists, false);
+  assert.equal((await adminAuth().getUser(`kiosk_${A}`)).uid, `kiosk_${A}`, "키오스크 계정은 그대로");
+  assert.ok((await adminAuth().getUser(`kiosk_${A}`)).providerData.length > 0, "연결된 로그인 수단이 있다(해제 전)");
+  // 다음 키오스크 로그인에서 연결된 로그인 수단이 풀린다 — 그 이메일로는 더는 로그인할 수 없다
+  await signOut(auth);
+  await clearLoginLock();
+  const relogin = await call("kioskLogin", { academyId: A, password: "735901" });
+  assert.equal(relogin.ok, true);
+  assert.deepEqual((await adminAuth().getUser(`kiosk_${A}`)).providerData, [], "연결된 로그인 수단이 풀렸다");
+  await assert.rejects(signInWithEmailAndPassword(auth, LINKED_EMAIL, "pass1234"), /invalid-credential|user-not-found|wrong-password/);
+}
 
 // ───────── 번호 채우기를 동시에 두 번 → 번호표·역방향 하나씩 ─────────
 for (let i = 0; i < 20; i += 1) await student(`c${i}`, { name: `동시${i}` });

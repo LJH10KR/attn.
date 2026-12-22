@@ -192,6 +192,7 @@ export const checkPhoneVerification = onCall(
   { ...ONE_SHOT_APP_CHECK_OPTIONS, secrets: [OCTOMO_API_KEY] },
   async (request): Promise<CheckResult> => {
     assertFreshAppCheck(request);
+    assertNotKiosk(request.auth?.token); // `request.auth`를 읽는 공개 함수(번호 변경 증표 확인) — 키오스크 계정은 쓸 수 없다
     const verificationId = request.data?.verificationId;
     if (!isVerificationId(verificationId)) {
       throw new HttpsError("invalid-argument", "확인 요청이 올바르지 않습니다.");

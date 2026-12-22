@@ -36,9 +36,16 @@ export function academyIdOfKioskUid(uid: string): string | null {
   return isKioskUid(uid) && uid.length > KIOSK_UID_PREFIX.length ? uid.slice(KIOSK_UID_PREFIX.length) : null;
 }
 
+/**
+ * 키오스크 계정의 토큰인가 — 클레임(`kioskAcademyId`) **또는** uid 접두(`kiosk_`).
+ * 키오스크 세션에서 이메일·Google 로그인 수단을 연결(`linkWithCredential`)하면 같은 uid의 클레임 없는 세션이 생기므로
+ * 클레임만 보면 그 세션이 통과한다(3-D 교차 검토 X2). `kiosk_` uid는 `kioskLogin`만 만든다(다른 `createUser`는 모두 자동 uid).
+ * 키오스크 함수(`assertKioskSession`)는 지금처럼 클레임이 있어야만 통과한다.
+ */
 export function isKioskToken(token: unknown): boolean {
-  const id = (token as { kioskAcademyId?: unknown } | null | undefined)?.kioskAcademyId;
-  return typeof id === "string" && id.length > 0;
+  const t = token as { kioskAcademyId?: unknown; uid?: unknown } | null | undefined;
+  if (typeof t?.kioskAcademyId === "string" && t.kioskAcademyId.length > 0) return true;
+  return typeof t?.uid === "string" && isKioskUid(t.uid);
 }
 
 /** 키오스크 토큰이면 거부 — 로그인만 보는 함수·`assertPermission`에서 쓴다 */

@@ -26,6 +26,24 @@ export function afterMiss(state: AttemptState, now: number, rule: AttemptRule): 
   return { failures, lockedUntilMs: base.lockedUntilMs };
 }
 
+export type AttemptDecision =
+  /** 이번 시도를 검증해도 된다 — `next`를 검증 전에 저장(한도에 닿는 시도면 이미 잠긴 상태), `locksNow`면 틀렸을 때 잠금 응답 */
+  | { allowed: true; next: AttemptState; locksNow: boolean }
+  /** 잠겨 있다 — 비밀번호를 검증하지 않고 거부(쓰지 않음) */
+  | { allowed: false; retryAfterMs: number };
+
+/**
+ * 시도 **전에** 부르는 판단(동시 요청으로 한도를 넘겨 대입하지 못하게 — `login-throttle.ts`의 `beginLoginAttempt`와 같은 방식).
+ * 잠금 중이면 맞는 비밀번호도 거부하고, 아니면 이번 시도를 센 상태를 돌려준다. 한도에 닿는 시도는 검증 결과와 상관없이 이미 잠근다
+ * (그 시도가 맞으면 끄기 성공 — 기기 문서가 지워진다 — 틀리면 잠금 응답). 한도는 기기별 `maxFailures`번의 검증이다.
+ */
+export function beginAttempt(state: AttemptState, now: number, rule: AttemptRule): AttemptDecision {
+  const remaining = lockRemainingMs(state, now);
+  if (remaining > 0) return { allowed: false, retryAfterMs: remaining };
+  const next = afterMiss(state, now, rule);
+  return { allowed: true, next, locksNow: next.lockedUntilMs !== null && next.lockedUntilMs > now };
+}
+
 export function isLockedNow(state: AttemptState, now: number): boolean {
   return lockRemainingMs(state, now) > 0;
 }

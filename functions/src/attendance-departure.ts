@@ -17,6 +17,7 @@ import {
 } from "./attendance";
 import { assertTodayTime, requireNotFutureDate, staffRefFor } from "./attendance-correct";
 import { actorHasPermission, resolveAcademyActor, type AcademyActor } from "./lib/academy-access";
+import { assertNotKiosk } from "./lib/kiosk-auth";
 import {
   assertCorrectionActor,
   correctionActorFromTx,
@@ -165,6 +166,7 @@ export async function recordDepartureCore(
 /** 원장·출결 권한 직원·담당 선생님 — 오늘 하원(선택 입력 `date` = 화면 날짜) */
 export const recordStudentDeparture = onCall(async (request) => {
   if (!request.auth?.uid) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+  assertNotKiosk(request.auth.token); // 키오스크 하원은 `kioskCheckIn`만 — 이 버튼 경로는 직원·원장 전용
   const data = (request.data ?? {}) as Record<string, unknown>;
   const academyId = requireId(data.academyId);
   const studentId = requireId(data.studentId);
