@@ -33,11 +33,11 @@ function formatWhen(ts: Timestamp | undefined): string | undefined {
 }
 
 /**
- * 학부모 대시보드 알림벨 — 자녀 출석/결석 알림(인앱 목록).
+ * 학부모 대시보드 알림벨 — 자녀 출석/결석 알림과 공지(인앱 목록). 공지 줄은 그 공지로 가는 버튼이 붙는다.
  */
 export function useParentDashboardBell(parentUid: string | null) {
   const [rows, setRows] = useState<
-    { id: string; body: string; createdAt?: Timestamp }[]
+    { id: string; body: string; createdAt?: Timestamp; noticeHref?: string }[]
   >([]);
   const [error, setError] = useState<string | null>(null);
 
@@ -62,7 +62,13 @@ export function useParentDashboardBell(parentUid: string | null) {
             const data = d.data() as Record<string, unknown>;
             const body = typeof data.body === "string" ? data.body : "알림";
             const createdAt = data.createdAt instanceof Timestamp ? data.createdAt : undefined;
-            return { id: d.id, body, createdAt };
+            // 앱 안 학부모 주소만(서버가 만드는 값)
+            // `at`은 알림마다 달라 같은 공지를 보고 있어도 새로 열린다
+            const noticeHref =
+              data.kind === "notice" && typeof data.href === "string" && data.href.startsWith("/parent/notices?")
+                ? `${data.href}&at=${createdAt?.toMillis() ?? 0}`
+                : undefined;
+            return { id: d.id, body, createdAt, noticeHref };
           }),
         );
       },
@@ -79,6 +85,7 @@ export function useParentDashboardBell(parentUid: string | null) {
       id: r.id,
       title: r.body,
       detail: formatWhen(r.createdAt),
+      ...(r.noticeHref ? { href: r.noticeHref, hrefLabel: "공지 보기" } : {}),
     }));
   }, [rows]);
 

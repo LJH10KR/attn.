@@ -5,7 +5,6 @@ import { doc, getDoc, setDoc } from "firebase/firestore";
 import { httpsCallable } from "firebase/functions";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { HomeTabIcon } from "@/components/dashboard/attn-tab-logo";
 import { DashboardBottomScrim } from "@/components/dashboard/dashboard-bottom-scrim";
 import { DashboardNotificationsModal } from "@/components/dashboard/dashboard-notifications-modal";
 import { DashboardRoleHeader } from "@/components/dashboard/dashboard-role-header";
@@ -46,6 +45,7 @@ import { isLikelyIos, isStandaloneDisplayMode } from "@/lib/platform/ios-pwa";
 import { FirebaseError } from "firebase/app";
 import { ParentDeclineChildButton } from "@/components/parent/parent-decline-child";
 import { PARENT_CHILDREN_CHANGED_EVENT } from "@/components/parent/parent-phone-notice";
+import { useParentBottomTabs, useParentNoticeUnread } from "@/components/parent/parent-notice-unread";
 
 const glassCard = "glass-card";
 
@@ -111,6 +111,8 @@ export default function ParentDashboardPage() {
     useState<TuitionSettingsState>(null);
   const [reminderPayload, setReminderPayload] = useState<PaymentReminderPayload | null>(null);
   const shownReminderForRef = useRef<Set<string>>(new Set());
+  const bottomTabs = useParentBottomTabs("home");
+  const { count: unreadNotices } = useParentNoticeUnread();
 
   const {
     items: parentBellItems,
@@ -559,15 +561,7 @@ export default function ParentDashboardPage() {
           onHomeAction={() => router.push("/")}
           onBellClickAction={() => setNotificationsOpen(true)}
           bellBadgeCount={parentBellCount}
-          bottomTabs={[
-            {
-              id: "home",
-              label: "홈",
-              iconAction: (active: boolean) => <HomeTabIcon active={active} />,
-              active: true,
-              onSelectAction: () => router.push("/"),
-            },
-          ]}
+          bottomTabs={bottomTabs}
           onLogoutAction={() => void onLogout()}
           logoutBusy={logoutBusy}
           profile={headerProfile}
@@ -598,6 +592,17 @@ export default function ParentDashboardPage() {
           </div>
         ) : (
         <>
+        {unreadNotices > 0 ? (
+          <button
+            type="button"
+            onClick={() => router.push("/parent/notices")}
+            className={`mt-[26px] flex w-full items-center justify-between gap-3 px-4 py-3 text-left ${glassCard}`}
+            data-home-unread-notices
+          >
+            <span className="text-sm font-semibold text-foreground">안 읽은 공지 {unreadNotices}개</span>
+            <span aria-hidden className="shrink-0 text-neutral-400">›</span>
+          </button>
+        ) : null}
         <div className="mt-[26px] mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-foreground">자녀 학생</h2>
           <button

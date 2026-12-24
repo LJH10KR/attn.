@@ -9,6 +9,7 @@ import { academyAcceptsWrites } from "./lib/academy-deletion-state";
 import { academySeqMetaPath, formatStudentAttnId } from "./lib/attn-id";
 import { ensureCheckInNumber } from "./lib/check-in-numbers";
 import { deleteStudentDocs } from "./lib/firestore-cleanup";
+import { cleanupBellsAfterUnlink, removeStudentFromNotices } from "./lib/notice-cleanup";
 import { parseOptionalKrPhone } from "./lib/kr-phone";
 import { parentDocRef, refreshParentLinkSummary, syncStudentPaymentParents } from "./lib/parent-links";
 import { autoLinkNewGuardianPhones, newGuardianPhoneKeys } from "./lib/parent-auto-link";
@@ -214,7 +215,7 @@ export const saveStudent = onCall(async (request) => {
 });
 
 /** 원생 삭제 — 학생 문서·하위 기록·메모 */
-export const deleteAcademyStudent = onCall(async (request) => {
+export const deleteAcademyStudent = onCall({ timeoutSeconds: 120 }, async (request) => {
   if (!request.auth?.uid) {
     throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
   }
@@ -229,7 +230,12 @@ export const deleteAcademyStudent = onCall(async (request) => {
     throw new HttpsError("not-found", "학생 정보를 찾을 수 없습니다.");
   }
 
+  // 3-E: 공지 대상·읽음 기록에서 먼저 빼고, 원생 문서를 지운 뒤 한 번 더(그 사이 게시된 개인별 공지)
+  await removeStudentFromNotices(db, academyId, studentId);
   await deleteStudentDocs(db, academyId, [studentId]);
+  await removeStudentFromNotices(db, academyId, studentId).catch((e) =>
+    logger.warn("deleteAcademyStudent: 공지 대상 마무리 실패", { academyId, studentId, e }),
+  );
   return { ok: true };
 });
 
@@ -265,6 +271,17 @@ export const onAcademyStudentParentLinksWritten = onDocumentWritten(
     const db = admin.firestore();
     // 2-N B2 — 학원 삭제가 학생을 지워 생긴 이벤트는 할 일 없음(학부모 요약·결제·자동 연결을 다시 쓰지 않게)
     if (!(await academyAcceptsWrites(db, academyId))) return;
+    const removed = before.filter((uid) => !after.includes(uid));
+    // 두 묶음은 따로 감싼다(한쪽이 실패해도 다른 쪽은 실행). 일시 오류는 둘 다 끝난 뒤 던져 재시도
+    let retryError: unknown = null;
+    const onError = (label: string, e: unknown) => {
+      if (isRetriableError(e)) {
+        retryError ??= e;
+        logger.warn(`onAcademyStudentParentLinksWritten: ${label} 일시 오류 — 재시도`, { academyId, studentId, e });
+      } else {
+        logger.error(`onAcademyStudentParentLinksWritten: ${label} 실패(재시도 안 함)`, { academyId, studentId, e });
+      }
+    };
     try {
       for (const uid of changed) {
         await refreshParentLinkSummary(db, academyId, uid);
@@ -276,11 +293,16 @@ export const onAcademyStudentParentLinksWritten = onDocumentWritten(
         await autoLinkNewGuardianPhones(db, academyId, studentId, newKeys);
       }
     } catch (e) {
-      if (isRetriableError(e)) {
-        logger.warn("onAcademyStudentParentLinksWritten: 일시 오류 — 재시도", { academyId, studentId, e });
-        throw e;
-      }
-      logger.error("onAcademyStudentParentLinksWritten: 처리 실패(재시도 안 함)", { academyId, studentId, e });
+      onError("처리", e);
     }
+    // 3-E R7: 연결이 끊긴 계정의 벨 정리는 요약·결제를 맞춘 **뒤에**(벨이 많아도 결제 `parentUids`가 늦지 않게) — 원생이 지워진 이벤트에서도
+    if (removed.length > 0) {
+      try {
+        await cleanupBellsAfterUnlink(db, academyId, studentId, removed);
+      } catch (e) {
+        onError("벨 정리", e);
+      }
+    }
+    if (retryError) throw retryError;
   },
 );

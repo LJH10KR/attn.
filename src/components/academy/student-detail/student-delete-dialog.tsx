@@ -41,7 +41,7 @@ export function StudentDeleteDialog({
     setBusy(true);
     setError(null);
     try {
-      await httpsCallable(getFirebaseFunctions(), "deleteAcademyStudent")({ academyId, studentId: student.id });
+      await httpsCallable(getFirebaseFunctions(), "deleteAcademyStudent", { timeout: 120_000 })({ academyId, studentId: student.id });
       onDeletedAction(`${student.name} 원생을 삭제했습니다.`);
     } catch (e) {
       setError(e instanceof FirebaseError && e.message ? e.message : "삭제하지 못했습니다.");

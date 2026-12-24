@@ -8,7 +8,7 @@ import { httpsCallable } from "firebase/functions";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { PhoneChangeSheet } from "@/components/phone-verification/phone-change-sheet";
-import { HomeTabIcon } from "@/components/dashboard/attn-tab-logo";
+import { useParentBottomTabs } from "@/components/parent/parent-notice-unread";
 import { DashboardBottomScrim } from "@/components/dashboard/dashboard-bottom-scrim";
 import { DashboardRoleHeader } from "@/components/dashboard/dashboard-role-header";
 import { IosPwaHintModal } from "@/components/parent/ios-pwa-hint-modal";
@@ -40,6 +40,7 @@ const inputClass =
 export default function ParentSettingsPage() {
   const router = useRouter();
   const { profile: authProfile, refreshProfile } = useAuthProfile();
+  const bottomTabs = useParentBottomTabs("home");
   const [iosModalOpen, setIosModalOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const {
@@ -212,15 +213,7 @@ export default function ParentSettingsPage() {
           onBackAction={() => router.back()}
           backAriaLabel="학부모 대시보드로 돌아가기"
           onHomeAction={() => router.push("/")}
-          bottomTabs={[
-            {
-              id: "home",
-              label: "홈",
-              iconAction: (active: boolean) => <HomeTabIcon active={active} />,
-              active: true,
-              onSelectAction: () => router.push("/"),
-            },
-          ]}
+          bottomTabs={bottomTabs}
           onLogoutAction={() => void onLogout()}
           logoutBusy={logoutBusy}
           profile={headerProfile}

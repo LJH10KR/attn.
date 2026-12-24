@@ -172,7 +172,7 @@ export function ParentLinkSheet({
     setRejectBusy(true);
     setRejectError(null);
     try {
-      await httpsCallable(getFirebaseFunctions(), "deleteParentAccount")({ academyId, parentUid: a.uid });
+      await httpsCallable(getFirebaseFunctions(), "deleteParentAccount", { timeout: 120_000 })({ academyId, parentUid: a.uid });
       onReloadAction();
       onDoneAction(`${a.displayName || "학부모"}님의 가입을 거절했습니다.`);
     } catch (e) {

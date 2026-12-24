@@ -16,6 +16,12 @@ export const STUDENT_STATUS_LABELS: Record<StudentStatus, string> = {
   on_leave: "휴원",
 };
 
+/** 이름 뒤에 재원이 아닌 상태를 붙임 — "이름(휴원)" */
+export function studentNameWithStatus(name: string, status: string): string {
+  if (status === "enrolled" || !isStudentStatus(status)) return name;
+  return `${name}(${STUDENT_STATUS_LABELS[status]})`;
+}
+
 export function isStudentStatus(raw: unknown): raw is StudentStatus {
   return typeof raw === "string" && (STUDENT_STATUSES as readonly string[]).includes(raw);
 }

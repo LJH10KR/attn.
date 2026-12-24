@@ -205,7 +205,7 @@ export function GuardianDetailSheet({
           break;
         }
         case "delete":
-          await httpsCallable(fns, "deleteParentAccount")({ academyId, parentUid: a.uid });
+          await httpsCallable(fns, "deleteParentAccount", { timeout: 120_000 })({ academyId, parentUid: a.uid });
           onNoticeAction(
             parentAccountActions(a).deleteLabel === "가입 거절"
               ? `${who}님의 가입을 거절했습니다.`

@@ -92,6 +92,6 @@ describe("동의 표·버전", () => {
   });
 
   it("확정본 버전", () => {
-    assert.deepEqual({ ...LEGAL_DOC_VERSIONS }, { terms: "2026-11-v1", privacy: "2026-11-v1" });
+    assert.deepEqual({ ...LEGAL_DOC_VERSIONS }, { terms: "2026-12-v2", privacy: "2026-12-v2" });
   });
 });

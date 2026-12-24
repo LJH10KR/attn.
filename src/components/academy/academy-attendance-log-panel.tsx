@@ -1,7 +1,7 @@
 "use client";
 
 import { httpsCallable } from "firebase/functions";
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAttendanceNotifySettings } from "@/components/academy/attendance/attendance-settings-sheet";
 import { attendanceActionErrorMessage, describeNotifyResult, type AttendanceNotifyResult } from "@/lib/academy/attendance-records";
 import { isNotifyEnabled, seoulDateString } from "@/lib/academy/attendance-rules";
@@ -11,8 +11,86 @@ import {
   useAttendanceNotificationLog,
   type AttendanceLogItem,
 } from "@/lib/firebase/use-attendance-notification-log";
+import { listNoticeDispatches, noticeErrorMessage, type NoticeDispatchRow } from "@/lib/notice/notice-api";
+import { noticeDispatchKindLabel, noticeDispatchState } from "@/lib/notice/notice-format";
 
 const glassCard = "glass-card";
+
+/** 출결·공지를 합쳐 이만큼만 — 자르지 않으면 오래된 구간에 공지만 남아 그때 출결 알림이 없었던 것처럼 보인다 */
+const LOG_LIMIT = 100;
+
+type LogRow =
+  | { type: "attendance"; at: number; item: AttendanceLogItem }
+  | { type: "notice"; at: number; item: NoticeDispatchRow };
+
+/**
+ * 공지 알림 줄(3-E) — 출결처럼 20초마다 부르지 않고 열 때와 [새로고침]에만.
+ * 조회가 실패해도 출결 줄은 그대로 보인다.
+ */
+function useNoticeDispatchLog(academyId: string | null) {
+  const [items, setItems] = useState<NoticeDispatchRow[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [loadedAt, setLoadedAt] = useState(() => Date.now());
+  const seqRef = useRef(0);
+
+  const refresh = useCallback(async () => {
+    const seq = ++seqRef.current;
+    if (!academyId) {
+      setItems([]);
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await listNoticeDispatches(academyId);
+      if (seq !== seqRef.current) return;
+      setItems(res.items);
+      setLoadedAt(Date.now());
+      setError(null);
+    } catch (e) {
+      if (seq === seqRef.current) setError(noticeErrorMessage(e, "공지 알림 기록을 불러오지 못했어요."));
+    } finally {
+      if (seq === seqRef.current) setBusy(false);
+    }
+  }, [academyId]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  return { items, error, busy, loadedAt, refresh };
+}
+
+function NoticeLogRow({ item, nowMs }: { item: NoticeDispatchRow; nowMs: number }) {
+  const state = noticeDispatchState(item, nowMs);
+  const sent = item.sentCount ?? item.targetCount;
+  return (
+    <div className={`p-3 ${glassCard}`} data-notice-log={item.id}>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="rounded-full bg-indigo-500/15 px-2 py-0.5 text-[10px] font-semibold text-indigo-900">공지</span>
+        {item.kind === "publish" ? null : (
+          <span className="rounded-full bg-neutral-500/10 px-2 py-0.5 text-[10px] font-semibold text-neutral-700">
+            {noticeDispatchKindLabel(item.kind)}
+          </span>
+        )}
+        <span className={`min-w-0 break-words text-xs font-medium ${item.deleted ? "text-neutral-500" : "text-foreground"}`}>
+          {item.title}
+        </span>
+        <span className="text-[11px] text-neutral-500">{fmt(item.createdAtMs)}</span>
+      </div>
+      <p className="mt-1 text-[11px] text-neutral-600">발신 {item.senderName}</p>
+      <p className={`mt-0.5 text-[11px] ${state === "check" || state === "failed" ? "font-semibold text-red-700" : "text-neutral-500"}`}>
+        {state === "sent"
+          ? `학부모 ${sent ?? 0}명에게 보냄`
+          : state === "sending"
+            ? "보내는 중"
+            : state === "check"
+              ? "확인 필요 — 보내기가 끝나지 않았어요"
+              : "보내지 못함"}
+      </p>
+    </div>
+  );
+}
 
 function roleLabel(role: string): string {
   if (role === "teacher") return "선생님";
@@ -55,6 +133,7 @@ export function AcademyAttendanceLogPanel({
   title = "알림 전송 기록",
   storageScopeKey,
   canResend = false,
+  includeNotices = false,
 }: {
   academyId: string | null;
   includeAdminAll?: boolean;
@@ -62,6 +141,8 @@ export function AcademyAttendanceLogPanel({
   storageScopeKey: string;
   /** 3-B 원장·출결 권한 — 오늘 알림 [다시 보내기](B9) */
   canResend?: boolean;
+  /** 3-E 공지 줄 — 학원의 알림 기록 화면만(서버가 `lessons.notificationLog`를 확인) */
+  includeNotices?: boolean;
 }) {
   const { items, error, busy, refresh } = useAttendanceNotificationLog({
     academyId,
@@ -76,7 +157,17 @@ export function AcademyAttendanceLogPanel({
   const [resendNotice, setResendNotice] = useState<{ text: string; ok: boolean } | null>(null);
   const today = seoulDateString();
 
-  const rows = useMemo(() => items.slice(0, 100), [items]);
+  const notices = useNoticeDispatchLog(includeNotices ? academyId : null);
+  const [noticesOnly, setNoticesOnly] = useState(false);
+
+  const rows = useMemo<LogRow[]>(() => {
+    const noticeRows: LogRow[] = notices.items.map((item) => ({ type: "notice", at: item.createdAtMs ?? 0, item }));
+    const attendanceRows: LogRow[] = noticesOnly
+      ? []
+      : items.map((item) => ({ type: "attendance", at: item.createdAtMillis ?? 0, item }));
+    return [...attendanceRows, ...noticeRows].sort((a, b) => b.at - a.at).slice(0, LOG_LIMIT);
+  }, [items, notices.items, noticesOnly]);
+  const loading = noticesOnly ? notices.busy : busy;
 
   const resend = async (r: AttendanceLogItem) => {
     if (!academyId) return;
@@ -107,13 +198,39 @@ export function AcademyAttendanceLogPanel({
         <h3 className="text-sm font-semibold text-foreground">{title}</h3>
         <button
           type="button"
-          onClick={() => void refresh()}
-          disabled={busy}
+          onClick={() => {
+            void refresh();
+            if (includeNotices) void notices.refresh();
+          }}
+          disabled={busy || notices.busy}
           className="rounded-[8px] border border-neutral-300/80 bg-white/70 px-3 py-2 text-[11px] font-medium text-neutral-800 hover:bg-white disabled:opacity-50"
         >
           새로고침
         </button>
       </div>
+      {includeNotices ? (
+        <div className="flex gap-1.5" role="group" aria-label="알림 종류">
+          {[false, true].map((only) => (
+            <button
+              key={String(only)}
+              type="button"
+              aria-pressed={noticesOnly === only}
+              onClick={() => setNoticesOnly(only)}
+              className={`rounded-full border px-3 py-1.5 text-xs font-medium ${
+                noticesOnly === only ? "border-[#222] bg-[#222] text-white" : "border-neutral-300/70 bg-white/60 text-neutral-700"
+              }`}
+              data-log-filter={only ? "notice" : "all"}
+            >
+              {only ? "공지만 보기" : "전체"}
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {notices.error ? (
+        <p className="break-keep rounded-2xl bg-red-500/10 px-3 py-2 text-center text-xs text-red-800 ring-1 ring-red-500/15">
+          {notices.error}
+        </p>
+      ) : null}
       {error ? (
         <p className="rounded-2xl bg-red-500/10 px-3 py-2 text-center text-xs text-red-800 ring-1 ring-red-500/15">
           {error}
@@ -130,17 +247,19 @@ export function AcademyAttendanceLogPanel({
         </p>
       ) : null}
 
-      {busy && rows.length === 0 ? (
+      {loading && rows.length === 0 ? (
         <p className={`py-10 text-center text-sm text-neutral-500 ${glassCard}`}>
           불러오는 중…
         </p>
       ) : rows.length === 0 ? (
         <p className={`py-10 text-center text-sm text-neutral-500 ${glassCard}`}>
-          표시할 기록이 없습니다.
+          {noticesOnly ? "보낸 공지 알림이 없어요." : "표시할 기록이 없습니다."}
         </p>
       ) : (
         <div className="space-y-2">
-          {rows.map((r) => {
+          {rows.map((row) => {
+            if (row.type === "notice") return <NoticeLogRow key={row.item.id} item={row.item} nowMs={notices.loadedAt} />;
+            const r = row.item;
             // 설정을 못 읽으면 버튼을 열어 두고 서버가 판단(꺼짐이면 서버 문구).
             // 취소 알림은 원래 종류와 정정이 둘 다 켜져 있어야(3-B 후속 F2 — 서버와 같은 함수)
             const enabledNow = settings.notify

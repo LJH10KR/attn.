@@ -72,6 +72,22 @@
         { "fieldPath": "createdByUid", "order": "ASCENDING" },
         { "fieldPath": "createdAt", "order": "DESCENDING" }
       ]
+    },
+    {
+      "collectionGroup": "notices",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "recipientStudentIds", "arrayConfig": "CONTAINS" },
+        { "fieldPath": "notifiedAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "notices",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "listKeys", "arrayConfig": "CONTAINS" },
+        { "fieldPath": "notifiedAt", "order": "DESCENDING" }
+      ]
     }
   ],
   "fieldOverrides": [

@@ -13,6 +13,7 @@ import {
   type AuthReleaseResult,
 } from "./admin-user-cleanup";
 import { deleteAttnLoginIndexForMember, deleteQueryDocs } from "./firestore-cleanup";
+import { deleteAcademyBellsForUsers } from "./notice-cleanup";
 import { kioskUid } from "./kiosk-auth";
 import { deleteAcademySignupLinks } from "./signup-links";
 
@@ -141,6 +142,12 @@ export async function deleteAcademyCompletely(
         ? "kept_owner_path"
         : await releaseAuthIfUnused(db, ownerUid, opts.context, { ignoreOwnerRole: true });
   }
+
+  // 6b. 계정이 남는 사람(다른 학원·관리자)의 이 학원 벨(3-E R3) — recursiveDelete는 `users/`까지 가지 않음
+  await deleteAcademyBellsForUsers(db, academyId, [
+    ...Object.entries(memberAccounts).filter(([, r]) => r !== "deleted").map(([uid]) => uid),
+    ...(ownerUid ? [ownerUid] : []),
+  ]);
 
   // 7. 삭제 표시
   await academyDeletionRef(db, academyId).delete();

@@ -202,3 +202,18 @@ export {
   onStudentSessionBalanceChanged,
 } from "./session-payment-reminder";
 export { sendPaymentCompletedPush } from "./payment-completed-push";
+// 3-E 공지 — 직원·학부모 콜러블과 보내기 트리거
+export {
+  getNoticeTargets,
+  publishNotice,
+  updateNotice,
+  remindUnreadNotice,
+  deleteNotice,
+  setNoticePinned,
+  listStaffNotices,
+  getNoticeReadCounts,
+  getStaffNotice,
+  listNoticeDispatches,
+} from "./notices";
+export { listParentNotices, getParentNotice } from "./notice-parent";
+export { onNoticeDispatchCreated } from "./notice-dispatch";

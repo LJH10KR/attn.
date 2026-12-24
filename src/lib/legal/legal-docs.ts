@@ -5,8 +5,8 @@
  * 시행일은 코드에 두지 않는다 — 관리자 화면 입력값(`appConfig/legalInfo`, `src/lib/legal/legal-info.ts`).
  */
 export const LEGAL_DOC_VERSIONS = {
-  terms: "2026-11-v1",
-  privacy: "2026-11-v1",
+  terms: "2026-12-v2",
+  privacy: "2026-12-v2",
 } as const;
 
 export type LegalDocKind = keyof typeof LEGAL_DOC_VERSIONS;
@@ -28,7 +28,7 @@ export function currentConsentPayload(): { terms: string; privacy: string } {
 
 export type ConsentAudience = "owner" | "parent" | "staff";
 
-/** 가입 화면 "개인정보 수집·이용" 짧은 표 — 확정본 1차 맨 끝 표(`docs/legal/privacy-final-v1.md`) */
+/** 가입 화면 "개인정보 수집·이용" 짧은 표 — 확정본 2차 맨 끝 표(`docs/legal/privacy-final-v2.md`, 표는 1차와 같음) */
 export const CONSENT_SUMMARY_ROWS: Record<ConsentAudience, { items: string; purpose: string; retention: string }[]> = {
   owner: [
     { items: "이름, 이메일, 휴대폰 번호, 비밀번호", purpose: "원장 계정 만들기·로그인·학원 운영 서비스 제공", retention: "탈퇴 시까지" },

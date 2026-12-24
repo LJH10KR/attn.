@@ -358,7 +358,7 @@ export const deactivateParent = onCall(async (request) => {
  * 가입 거절·계정 삭제 — 모든 상태. 원생은 그대로 두고 연결만 해제(결제 `parentUids`는 학생 트리거가 정리),
  * 번호 색인·로그인 정보·계정 문서 삭제. 다른 학원 멤버십·소유 학원이 없으면 Auth 계정까지 지운다.
  */
-export const deleteParentAccount = onCall(async (request) => {
+export const deleteParentAccount = onCall({ timeoutSeconds: 120 }, async (request) => {
   if (!request.auth?.uid) {
     throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
   }

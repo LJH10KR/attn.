@@ -333,7 +333,7 @@ export default function AdminSeedPage() {
       );
       if (!ok) return;
 
-      const fn = httpsCallable(functions, "deleteSeedBatch");
+      const fn = httpsCallable(functions, "deleteSeedBatch", { timeout: 540_000 });
       await fn({ seedBatchId: batchId });
       setDeleteSeedBatchId("");
       await refreshBatches();
@@ -373,7 +373,7 @@ export default function AdminSeedPage() {
       if (!ok) return;
       setCascadeBusyAcademyId(academyId);
       try {
-        const fn = httpsCallable(functions, "adminDeleteAcademyCascade");
+        const fn = httpsCallable(functions, "adminDeleteAcademyCascade", { timeout: 540_000 });
         await fn({ academyId });
         await refreshDirectory();
         await refreshBatches();
@@ -395,7 +395,7 @@ export default function AdminSeedPage() {
       const key = `${academyId}:${memberDocId}:${role}`;
       setMemberDeleteKey(key);
       try {
-        const fn = httpsCallable(functions, "adminDeleteMemberUser");
+        const fn = httpsCallable(functions, "adminDeleteMemberUser", { timeout: 120_000 });
         await fn({ academyId, memberDocId, role });
         await refreshDirectory();
         await refreshBatches();

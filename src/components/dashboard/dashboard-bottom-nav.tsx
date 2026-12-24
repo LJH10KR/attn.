@@ -1,6 +1,7 @@
 "use client";
 
 import { type ReactNode } from "react";
+import { formatDashboardBellBadge } from "@/components/dashboard/dashboard-notifications-modal";
 
 /** 계정 메뉴(프로필 버튼) 항목 — DashboardTopHeader로 이동했지만 타입은 여기서 계속 export */
 export type DashboardBottomNavMenuAction = {
@@ -17,6 +18,8 @@ export type DashboardBottomNavTab = {
   active: boolean;
   onSelectAction: () => void;
   showLabel?: boolean;
+  /** 아이콘 위 숫자(예: 안 읽은 공지) — 0이면 없음 */
+  badgeCount?: number;
 };
 
 export type DashboardBottomNavProps = {
@@ -121,6 +124,7 @@ export function DashboardBottomNav({
           >
             {bottomTabs.map((tab) => {
               const showLabel = tab.showLabel !== false;
+              const badge = formatDashboardBellBadge(tab.badgeCount ?? 0);
               return (
                 <button
                   key={tab.id}
@@ -132,11 +136,20 @@ export function DashboardBottomNav({
                       ? "m-[2px] rounded-full bg-[#cccccc]/70 text-neutral-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.35)]"
                       : "m-0 text-neutral-700"
                   }`}
-                  aria-label={showLabel ? undefined : tab.label}
+                  aria-label={badge ? `${tab.label}, 안 읽음 ${badge}개` : showLabel ? undefined : tab.label}
                   aria-selected={tab.active}
                 >
-                  <span className="flex h-7 w-7 items-center justify-center">
+                  <span className="relative flex h-7 w-7 items-center justify-center">
                     {tab.iconAction(tab.active)}
+                    {badge ? (
+                      <span
+                        aria-hidden
+                        className="absolute -right-2.5 top-0 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-[9px] font-semibold leading-none text-white"
+                        data-tab-badge={tab.id}
+                      >
+                        {badge}
+                      </span>
+                    ) : null}
                   </span>
                   {showLabel ? (
                     <span className="truncate text-[10px] font-medium">

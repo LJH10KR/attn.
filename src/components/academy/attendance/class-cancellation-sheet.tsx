@@ -109,6 +109,11 @@ export function ClassCancellationSheet({
           <p className="mt-1 break-keep text-xs text-neutral-500">
             학부모 알림은 가지 않고 정정 기록이 남습니다. 휴강한 수업은 출결을 기록할 수 없고 요약 숫자에서 빠집니다.
           </p>
+          {exists ? (
+            <p className="mt-2 break-keep text-[11px] text-neutral-500" data-cancellation-posted-note>
+              휴강을 취소해도 이미 올린 공지는 그대로 남아요.
+            </p>
+          ) : null}
           {exists && cancellation.byName ? (
             <p className="mt-2 text-[11px] text-neutral-500">기록한 사람 · {cancellation.byName}</p>
           ) : null}
