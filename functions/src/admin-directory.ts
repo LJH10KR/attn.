@@ -149,7 +149,7 @@ export const listAdminUserDirectory = onCall(async (request) => {
  * 관리자용 — 학원 문서와 하위 staff/parents/students/secrets 전부 삭제 후
  * 연결된 Auth 사용자(오너·멤버)를 제거합니다. 운영 데이터에 영향을 주므로 신중히 사용하세요.
  */
-export const adminDeleteAcademyCascade = onCall(async (request) => {
+export const adminDeleteAcademyCascade = onCall({ timeoutSeconds: 540 }, async (request) => {
   assertAdmin(request as unknown as { auth?: { uid: string; token?: Record<string, unknown> } | null });
 
   const academyId =
@@ -185,7 +185,7 @@ export const adminDeleteAcademyCascade = onCall(async (request) => {
  * 관리자용 — 선생님 또는 학부모 멤버 1명과(가능하면) 해당 Auth 계정을 삭제합니다.
  * 학부모인 경우 원생은 남기고 보호자 연결만 해제합니다.
  */
-export const adminDeleteMemberUser = onCall(async (request) => {
+export const adminDeleteMemberUser = onCall({ timeoutSeconds: 120 }, async (request) => {
   assertAdmin(request as unknown as { auth?: { uid: string; token?: Record<string, unknown> } | null });
 
   const academyId =

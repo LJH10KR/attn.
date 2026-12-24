@@ -2,6 +2,7 @@ import * as admin from "firebase-admin";
 import { FieldValue, type Transaction } from "firebase-admin/firestore";
 import { HttpsError } from "firebase-functions/v2/https";
 import { deleteAttnLoginIndexForMember, deleteMemberLoginSecrets } from "./firestore-cleanup";
+import { deleteParentNoticeData } from "./notice-cleanup";
 import { readUidList } from "./parent-recipients";
 import {
   deriveGuardianFields,
@@ -375,6 +376,8 @@ export async function deleteParentAccountData(
 
   await deleteMemberLoginSecrets(db, academyId, "parent", uid);
   await deleteAttnLoginIndexForMember(db, data, authUid);
+  // 3-E: 공지 읽음 기록·이 학원 벨 — 연결을 모두 해제한 뒤, 학부모 문서를 지우기 전
+  await deleteParentNoticeData(db, academyId, uid, authUid);
   await ref.delete();
   return { authUid, data };
 }

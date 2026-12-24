@@ -690,7 +690,7 @@ export const createSeedBatch = onCall(async (request) => {
   };
 });
 
-export const deleteSeedBatch = onCall(async (request) => {
+export const deleteSeedBatch = onCall({ timeoutSeconds: 540 }, async (request) => {
   assertAdmin(
     request as unknown as { auth?: { uid: string; token?: Record<string, unknown> } | null },
   );
