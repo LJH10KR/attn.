@@ -5,6 +5,7 @@ import { NoticeBody } from "@/components/notice/notice-body";
 import { NoticeEditSheet } from "@/components/notice/notice-compose-sheet";
 import { NightSendWarning, NoticeConfirmDialog } from "@/components/notice/notice-confirm-dialog";
 import { ModalPortal } from "@/components/ui/modal-portal";
+import { studentNameWithStatus } from "@/lib/academy/student-profile";
 import {
   deleteNotice,
   getStaffNotice,
@@ -77,9 +78,7 @@ function StatusPanel({ status, showStudents }: { status: StaffNoticeStatus; show
       {showStudents && students.length > 0 ? (
         <p className="break-keep text-[11px] text-neutral-500">
           대상 원생 ·{" "}
-          {students
-            .map((s) => `${s.name}${s.status === "on_leave" ? "(휴원)" : s.status === "enrolled" ? "" : "(퇴원)"}`)
-            .join(", ")}
+          {students.map((s) => studentNameWithStatus(s.name, s.status)).join(", ")}
         </p>
       ) : null}
     </div>
@@ -113,6 +112,7 @@ export function StaffNoticeSheet({
   const [tab, setTab] = useState<"body" | "status">("body");
   const [status, setStatus] = useState<StaffNoticeStatus | null>(null);
   const [statusBusy, setStatusBusy] = useState(false);
+  const [statusError, setStatusError] = useState<string | null>(null);
   const [message, setMessage] = useState<{ text: string; ok: boolean } | null>(
     initialMessage ? { text: initialMessage, ok: false } : null,
   );
@@ -137,6 +137,7 @@ export function StaffNoticeSheet({
   const loadStatus = useCallback(async () => {
     const seq = ++statusSeqRef.current;
     setStatusBusy(true);
+    setStatusError(null);
     try {
       const res = await getStaffNotice(academyId, noticeId, true);
       if (seq !== statusSeqRef.current) return;
@@ -150,7 +151,7 @@ export function StaffNoticeSheet({
         });
       }
     } catch (e) {
-      if (seq === statusSeqRef.current) setMessage({ text: noticeErrorMessage(e, "읽음 현황을 불러오지 못했어요."), ok: false });
+      if (seq === statusSeqRef.current) setStatusError(noticeErrorMessage(e, "읽음 현황을 불러오지 못했어요."));
     } finally {
       if (seq === statusSeqRef.current) setStatusBusy(false);
     }
@@ -320,21 +321,27 @@ export function StaffNoticeSheet({
                 ) : null}
 
                 {tab === "status" && showStatusTab ? (
-                  status ? (
-                    <>
-                      <StatusPanel status={status} showStudents={notice.targetKind === "student"} />
+                  <>
+                    {statusError ? (
+                      <p className="break-keep rounded-2xl bg-red-500/10 px-3 py-2 text-center text-xs text-red-800" role="alert">
+                        {statusError}
+                      </p>
+                    ) : null}
+                    {status ? <StatusPanel status={status} showStudents={notice.targetKind === "student"} /> : null}
+                    {status || !statusBusy ? (
                       <button
                         type="button"
                         disabled={statusBusy}
                         onClick={() => void loadStatus()}
                         className="w-full rounded-[8px] border border-neutral-300/80 bg-white/70 py-2 text-[11px] font-medium text-neutral-800 disabled:opacity-50"
+                        data-notice-status-reload
                       >
-                        {statusBusy ? "불러오는 중…" : "새로고침"}
+                        {statusBusy ? "불러오는 중…" : status ? "새로고침" : "다시 시도"}
                       </button>
-                    </>
-                  ) : (
-                    <p className="py-8 text-center text-xs text-neutral-500">{statusBusy ? "불러오는 중…" : null}</p>
-                  )
+                    ) : (
+                      <p className="py-8 text-center text-xs text-neutral-500">불러오는 중…</p>
+                    )}
+                  </>
                 ) : (
                   <div className="rounded-2xl border border-neutral-200/80 bg-white/40 p-4 dark:border-white/10 dark:bg-white/[0.04]">
                     <NoticeBody body={notice.body} />

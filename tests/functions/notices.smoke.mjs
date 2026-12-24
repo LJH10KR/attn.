@@ -393,6 +393,10 @@ for (const target of [ALL, classes("c2"), classes("c1", "c2"), studentsTarget("s
 await rejects(teacher.call("publishNotice", { academyId: A, noticeId: nid(), title: "t", body: "b", target: classes("c1"), pinned: true }), "permission-denied");
 await rejects(teacher.call("setNoticePinned", { academyId: A, noticeId: tn, pinned: true }), "permission-denied");
 
+const tsolo = await post(teacher, studentsTarget("s1"), { title: "선생님 개인 안내" });
+assert.deepEqual((await noticeDoc(tsolo)).recipientStudentIds, ["s1"], "담당 원생에게는 개인별 게시");
+assert.equal(typeof (await counts(teacher, [tsolo]))[tsolo].total, "number");
+
 const pinnedOther = await post(owner, classes("c2"), { pinned: true, title: "나반 고정" });
 const tlist = await teacher.call("listStaffNotices", { academyId: A });
 const tids = [...tlist.pinned, ...tlist.items].map((n) => n.id);
@@ -644,6 +648,8 @@ assert.equal((await attBell("v2").get()).exists, true);
 await unlinkAndSettle(v, "v2");
 await linked(v, ["v3"]);
 assert.equal(await bell(v, both), undefined, "마지막 대상 자녀가 해제되면 지움");
+assert.deepEqual((await counts(owner, [both]))[both], { read: 0, total: 0, unconnected: 2 }, "해제하면 현황에서 빠짐");
+await rejects(open(v, both), "not-found", /볼 수 없는 공지/, "해제 뒤 상세 거부");
 assert.equal((await attBell("v2").get()).exists, false);
 // 나중에 연결된 형제(기록의 studentIds에 없음)가 남으면 유지
 await relink("v1", [v]);
@@ -765,6 +771,20 @@ assert.deepEqual(
 await rejects(open(z, zn), "not-found", /볼 수 없는 공지/);
 assert.equal(await receipt(z, zn), undefined, "삭제 뒤 열기는 기록을 만들지 않음");
 
+// 본인 탈퇴(withdrawAccount)도 열람 기록·벨이 남지 않음
+const y = await login("y");
+await seedParent(y, "본인 탈퇴");
+await seedStudent("y1", { name: "와이", parents: [y] });
+await linked(y, ["y1"]);
+const yn = await seedNotice(["y1"]);
+await deliver(y, job(yn));
+assert.ok(await receipt(y, yn));
+assert.deepEqual((await counts(owner, [yn]))[yn], { read: 0, total: 1, unconnected: 0 });
+await y.call("withdrawAccount", {});
+assert.equal(await receipt(y, yn), undefined);
+assert.equal((await db.collection(`users/${y.uid}/dashboardBellItems`).get()).size, 0);
+assert.deepEqual((await counts(owner, [yn]))[yn], { read: 0, total: 0, unconnected: 1 });
+
 // ========== 19. 학원 삭제 — 남는 계정의 벨(R3), 두 학원 합치기 ==========
 const ownerB = await login("ownerb");
 await db.doc(`academies/${B}`).set({ ownerUid: ownerB.uid, name: "둘째 학원", status: "active" });
@@ -789,6 +809,9 @@ await fadmin.auth().setCustomUserClaims(admin.uid, { admin: true });
 const adminDev = device();
 await signInWithEmailAndPassword(adminDev.auth, "siteadmin-50@t.dev", "pass1234");
 await adminDev.call("adminDeleteAcademyCascade", { academyId: B });
+for (const name of ["notices", "noticeReceipts", "noticeDispatches", "noticeMeta"]) {
+  assert.equal((await db.collection(`academies/${B}/${name}`).get()).size, 0, `지운 학원의 ${name} 0`);
+}
 assert.equal(await bellsOf(p1, B), 0, "지운 학원의 벨 0(공지·출결)");
 assert.equal(await bellsOf(teacher, B), 0);
 assert.equal(await bellsOf(p1, A), beforeA, "다른 학원 벨은 그대로");

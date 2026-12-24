@@ -3,8 +3,11 @@
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { studentNameWithStatus } from "../../src/lib/academy/student-profile.ts";
 import {
   EMPTY_TARGET,
+  initialTarget,
+  isPresetClassMissing,
   previewTarget,
   selectableStudents,
   setIncludeOnLeave,
@@ -14,6 +17,7 @@ import {
   cancellationNoticeSubPath,
   cancellationNoticeTitle,
   isNightSendTime,
+  markOpenedSince,
   noticeDate,
   noticeDateTime,
   noticeDispatchKindLabel,
@@ -63,6 +67,71 @@ describe("대상 고르기", () => {
     assert.deepEqual(off.studentIds, ["a"]);
     assert.equal(off.includeOnLeave, false);
     assert.deepEqual(setIncludeOnLeave(STUDENTS, off, true).studentIds, ["a"]);
+  });
+});
+
+describe("처음 대상(휴강 → 공지로 알리기)", () => {
+  const classes = [{ id: "c1" }, { id: "c2" }];
+  const kindAndClasses = (v) => [v.kind, v.classIds];
+
+  it("반이 목록에 있으면 그 반", () => {
+    assert.deepEqual(kindAndClasses(initialTarget(true, "c2", classes)), ["class", ["c2"]]);
+    assert.equal(isPresetClassMissing("c2", classes), false);
+  });
+
+  it("반이 목록에 없으면 반별·고른 반 없음 — 받는 원생 0명, 안내 줄", () => {
+    const v = initialTarget(true, "gone", classes);
+    assert.deepEqual(kindAndClasses(v), ["class", []]);
+    assert.equal(previewTarget(STUDENTS, v).students.length, 0);
+    assert.equal(isPresetClassMissing("gone", classes), true);
+  });
+
+  it("목록을 받는 중·불러오기 실패 — 원장도 전체가 아님, 안내 줄 없음", () => {
+    assert.deepEqual(kindAndClasses(initialTarget(true, "c1", null)), ["class", []]);
+    assert.equal(isPresetClassMissing("c1", null), false);
+  });
+
+  it("휴강에서 오지 않음 — 원장·공지 권한은 전체, 선생님은 반별", () => {
+    assert.deepEqual(kindAndClasses(initialTarget(true, undefined, classes)), ["all", []]);
+    assert.deepEqual(kindAndClasses(initialTarget(false, undefined, classes)), ["class", []]);
+    assert.equal(isPresetClassMissing(undefined, classes), false);
+  });
+
+  it("선생님이 휴강에서 옴 — 자기 반 목록에 있을 때만 고름", () => {
+    assert.deepEqual(kindAndClasses(initialTarget(false, "c1", classes)), ["class", ["c1"]]);
+    assert.deepEqual(kindAndClasses(initialTarget(false, "c3", classes)), ["class", []]);
+  });
+});
+
+describe("원생 상태 표시", () => {
+  it("재원은 이름만, 나머지는 상태를 붙임", () => {
+    assert.equal(studentNameWithStatus("김", "enrolled"), "김");
+    assert.equal(studentNameWithStatus("김", "on_leave"), "김(휴원)");
+    assert.equal(studentNameWithStatus("김", "withdrawn"), "김(퇴원)");
+    assert.equal(studentNameWithStatus("김", "prospect"), "김(미등록)");
+  });
+});
+
+describe("학부모 목록의 읽음 덮기", () => {
+  const item = (id) => ({ academyId: "A", id, unread: true });
+  const unread = (list) => list.map((n) => n.unread);
+
+  it("목록을 요청한 뒤에 여는 데 성공한 것만", () => {
+    // 순번 1 = 요청 전에 연 것, 2 = 요청 뒤에 실패한 열기(기록 없음), 3 = 요청 뒤에 성공
+    const opened = new Map([["A/before", 1], ["A/after", 3]]);
+    const list = [item("before"), item("failed"), item("after")];
+    assert.deepEqual(unread(markOpenedSince(list, opened, 1)), [true, true, false]);
+    assert.deepEqual(unread(list), [true, true, true]);
+  });
+
+  it("전에 열었던 공지가 다시 알려지면 안 읽음 그대로", () => {
+    const opened = new Map([["A/n1", 1]]);
+    assert.deepEqual(unread(markOpenedSince([item("n1")], opened, 2)), [true]);
+  });
+
+  it("같은 ID라도 다른 학원 것은 덮지 않음", () => {
+    const opened = new Map([["B/n1", 1]]);
+    assert.deepEqual(unread(markOpenedSince([item("n1")], opened, 0)), [true]);
   });
 });
 

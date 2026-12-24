@@ -5,7 +5,13 @@ import { TargetPicker } from "@/components/academy/target-picker";
 import { NightSendWarning, NoticeConfirmDialog } from "@/components/notice/notice-confirm-dialog";
 import { ModalPortal } from "@/components/ui/modal-portal";
 import { SlideSwitch } from "@/components/ui/slide-switch";
-import { EMPTY_TARGET, previewTarget, type TargetKind, type TargetValue } from "@/lib/academy/target-selection";
+import {
+  initialTarget,
+  isPresetClassMissing,
+  previewTarget,
+  type TargetKind,
+  type TargetValue,
+} from "@/lib/academy/target-selection";
 import {
   getNoticeTargets,
   getStaffNotice,
@@ -165,7 +171,8 @@ export function NoticeCreateSheet({
   const unknownRef = useRef(false);
   const [targets, setTargets] = useState<NoticeTargets | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [value, setValue] = useState<TargetValue>({ ...EMPTY_TARGET, kind: manager ? "all" : "class" });
+  // 휴강에서 온 작성(`preset.classId`)은 "전체"로 시작하지 않는다
+  const [value, setValue] = useState<TargetValue>(() => initialTarget(manager, preset?.classId, null));
   const [title, setTitle] = useState(preset?.title ?? "");
   const [body, setBody] = useState("");
   const [pinned, setPinned] = useState(false);
@@ -181,20 +188,19 @@ export function NoticeCreateSheet({
       const data = await getNoticeTargets(academyId);
       setTargets(data);
       const classId = presetClassRef.current;
-      if (classId && data.classes.some((c) => c.id === classId)) {
-        setValue((v) => ({ ...v, kind: "class", classIds: [classId] }));
-      }
+      if (classId) setValue(initialTarget(manager, classId, data.classes));
     } catch (e) {
       setLoadError(
         isPermissionDenied(e) ? "담당 반이 없어 공지를 쓸 수 없어요." : noticeErrorMessage(e, "원생 목록을 불러오지 못했어요."),
       );
     }
-  }, [academyId]);
+  }, [academyId, manager]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
+  const presetClassMissing = isPresetClassMissing(preset?.classId, targets?.classes ?? null);
   const preview = useMemo(() => previewTarget(targets?.students ?? [], value), [targets, value]);
   const pinAllowed = manager && value.kind !== "student";
   const ready = Boolean(targets) && title.trim() !== "" && body.trim() !== "" && preview.students.length > 0;
@@ -285,6 +291,15 @@ export function NoticeCreateSheet({
 
       <section className={sectionClass}>
         <h2 className="text-xs font-semibold text-foreground">받는 대상</h2>
+        {presetClassMissing ? (
+          <p
+            className="break-keep rounded-xl bg-amber-500/12 px-3 py-2 text-xs text-amber-950"
+            role="status"
+            data-notice-preset-missing
+          >
+            휴강한 반이 종강했거나 없어서 고르지 못했어요. 받는 대상을 골라 주세요.
+          </p>
+        ) : null}
         {targets ? (
           <TargetPicker
             students={targets.students}

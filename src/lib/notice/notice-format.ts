@@ -72,6 +72,22 @@ export function splitNoticeLinks(body: string): NoticeTextPart[] {
   return parts;
 }
 
+export function parentNoticeKey(notice: { academyId: string; id: string }): string {
+  return `${notice.academyId}/${notice.id}`;
+}
+
+/**
+ * 학부모 목록을 받는 동안 연 공지 — 목록을 요청한 뒤에 **여는 데 성공한** 것만 읽음으로 덮는다.
+ * `opened` = 공지 키 → 여는 데 성공한 순번, `since` = 목록을 요청할 때의 순번.
+ */
+export function markOpenedSince<T extends { academyId: string; id: string; unread: boolean }>(
+  items: readonly T[],
+  opened: ReadonlyMap<string, number>,
+  since: number,
+): T[] {
+  return items.map((n) => ((opened.get(parentNoticeKey(n)) ?? 0) > since ? { ...n, unread: false } : n));
+}
+
 /** 직원 화면의 대상 요약 — 개인별은 인원만(볼 수 없으면 "개인별") */
 export function noticeTargetSummary(notice: {
   targetKind: "all" | "class" | "student";

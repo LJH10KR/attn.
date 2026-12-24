@@ -24,6 +24,28 @@ export type TargetStudent = {
 
 export const EMPTY_TARGET: TargetValue = { kind: "all", classIds: [], studentIds: [], includeOnLeave: false };
 
+/**
+ * 처음 대상 — 미리 고를 반이 있으면 "반별"로 시작하고, 목록에 그 반이 있을 때만 고른다.
+ * 목록에 없어도 "전체"로 넓히지 않는다. `classes`가 null = 아직 못 받음.
+ */
+export function initialTarget(
+  allowAll: boolean,
+  presetClassId: string | undefined,
+  classes: readonly { id: string }[] | null,
+): TargetValue {
+  if (!presetClassId) return { ...EMPTY_TARGET, kind: allowAll ? "all" : "class" };
+  const found = classes?.some((c) => c.id === presetClassId) ?? false;
+  return { ...EMPTY_TARGET, kind: "class", classIds: found ? [presetClassId] : [] };
+}
+
+/** 목록을 받았는데 미리 고를 반이 거기 없음 — 받는 중·불러오기 실패(`null`)는 아님 */
+export function isPresetClassMissing(
+  presetClassId: string | undefined,
+  classes: readonly { id: string }[] | null,
+): boolean {
+  return Boolean(presetClassId) && classes !== null && !classes.some((c) => c.id === presetClassId);
+}
+
 /** 지금 조건에서 고를 수 있는 원생 — 재원(+"휴원생 포함") */
 export function selectableStudents<S extends TargetStudent>(students: readonly S[], includeOnLeave: boolean): S[] {
   return students.filter((s) => s.status === "enrolled" || (includeOnLeave && s.status === "on_leave"));

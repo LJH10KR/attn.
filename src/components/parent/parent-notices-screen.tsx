@@ -24,12 +24,11 @@ import {
   type ParentNoticeItem,
   type ParentNoticeList,
 } from "@/lib/notice/notice-api";
-import { noticeDateTime, renotifiedLabel } from "@/lib/notice/notice-format";
+import { markOpenedSince, noticeDateTime, parentNoticeKey, renotifiedLabel } from "@/lib/notice/notice-format";
 import { academyLabelForGreeting } from "@/lib/ui/dashboard-greetings";
 import { buildDashboardHeaderProfile } from "@/lib/ui/dashboard-header-profile";
 
 const glassCard = "glass-card";
-const keyOf = (n: { academyId: string; id: string }) => `${n.academyId}/${n.id}`;
 
 /** 상단 표시용(학원 이름·내 이름) — 학부모 홈과 같은 문서 */
 function useParentHeader(uid: string | null) {
@@ -154,8 +153,11 @@ export function ParentNoticesScreen() {
   const bell = useParentDashboardBell(uid);
 
   const listSeqRef = useRef(0);
-  /** 이 화면에서 연 공지 — 열기 전에 보낸 목록 응답이 늦게 와도 안 읽음으로 되돌리지 않는다 */
-  const openedRef = useRef<{ count: number; keys: Set<string> }>({ count: 0, keys: new Set() });
+  /**
+   * 이 화면에서 연 공지 — 열기 전에 보낸 목록 응답이 늦게 와도 안 읽음으로 되돌리지 않는다.
+   * `count`는 열기가 끝날 때마다(실패 포함), `keys`에는 성공한 것만 그때의 순번으로.
+   */
+  const openedRef = useRef<{ count: number; keys: Map<string, number> }>({ count: 0, keys: new Map() });
   const openedFromListRef = useRef(false);
 
   useEffect(() => hideBootOverlay(), [hideBootOverlay]);
@@ -182,9 +184,8 @@ export function ParentNoticesScreen() {
       if (seq !== listSeqRef.current) return;
       if (openedRef.current.count === openedBefore) setUnread(data.unreadCount);
       else {
-        const read = (n: ParentNoticeItem) => (openedRef.current.keys.has(keyOf(n)) ? { ...n, unread: false } : n);
-        data.pinned = data.pinned.map(read);
-        data.items = data.items.map(read);
+        data.pinned = markOpenedSince(data.pinned, openedRef.current.keys, openedBefore);
+        data.items = markOpenedSince(data.items, openedRef.current.keys, openedBefore);
         void refreshUnread();
       }
       setList({ data, error: null, busy: false });
@@ -218,29 +219,29 @@ export function ParentNoticesScreen() {
       setDetail(null);
       return;
     }
-    const key = `${academyParam}/${noticeParam}`;
+    const key = parentNoticeKey({ academyId: academyParam, id: noticeParam });
     let cancelled = false;
     setDetail({ key, status: "loading" });
     window.scrollTo(0, 0);
-    const afterOpen = () => {
+    const afterOpen = (opened: boolean) => {
       openedRef.current.count += 1;
-      openedRef.current.keys.add(key);
+      if (opened) openedRef.current.keys.set(key, openedRef.current.count);
       void refreshUnread();
       // 벨·푸시로 왔으면 목록에 없는 새 글일 수 있다
       if (alertParam) void loadList();
     };
     void getParentNotice(academyParam, noticeParam).then(
       ({ notice }) => {
-        afterOpen();
+        afterOpen(true);
         setList((s) => {
           if (!s.data) return s;
-          const read = (n: ParentNoticeItem) => (keyOf(n) === key ? { ...n, unread: false } : n);
+          const read = (n: ParentNoticeItem) => (parentNoticeKey(n) === key ? { ...n, unread: false } : n);
           return { ...s, data: { ...s.data, pinned: s.data.pinned.map(read), items: s.data.items.map(read) } };
         });
         if (!cancelled) setDetail({ key, status: "ok", notice });
       },
       (e) => {
-        afterOpen();
+        afterOpen(false);
         if (!cancelled) {
           setDetail({ key, status: "error", message: noticeErrorMessage(e, "공지를 불러오지 못했어요.") });
         }
@@ -257,10 +258,11 @@ export function ParentNoticesScreen() {
   };
 
   const backToList = () => {
-    if (openedFromListRef.current) {
-      openedFromListRef.current = false;
-      router.back();
-    } else router.replace("/parent/notices");
+    // 벨·앱 안 알림으로 온 공지(`at`)에서 뒤로 가면 앞서 본 공지가 나온다
+    const goBack = openedFromListRef.current && !alertParam;
+    openedFromListRef.current = false;
+    if (goBack) router.back();
+    else router.replace("/parent/notices");
   };
 
   const loadMore = async (cursor: NoticeCursor) => {
@@ -271,8 +273,8 @@ export function ParentNoticesScreen() {
       if (seq !== listSeqRef.current) return;
       setList((s) => {
         if (!s.data) return s;
-        const have = new Set([...s.data.pinned, ...s.data.items].map(keyOf));
-        const added = next.items.filter((n) => !have.has(keyOf(n)));
+        const have = new Set([...s.data.pinned, ...s.data.items].map(parentNoticeKey));
+        const added = next.items.filter((n) => !have.has(parentNoticeKey(n)));
         return { ...s, error: null, data: { ...s.data, items: [...s.data.items, ...added], nextCursor: next.nextCursor } };
       });
     } catch (e) {
@@ -388,7 +390,7 @@ export function ParentNoticesScreen() {
               <>
                 <ul className="space-y-2">
                   {[...data.pinned, ...data.items].map((n) => (
-                    <NoticeCard key={keyOf(n)} notice={n} onOpen={() => openNotice(n)} />
+                    <NoticeCard key={parentNoticeKey(n)} notice={n} onOpen={() => openNotice(n)} />
                   ))}
                 </ul>
                 {data.nextCursor ? (
