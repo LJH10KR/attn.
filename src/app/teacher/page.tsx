@@ -8,6 +8,7 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { StudentDetailSheet } from "@/components/academy/student-detail/student-detail-sheet";
 import { useStudentDetailParam } from "@/components/academy/student-detail/use-student-detail-param";
 import { groupMyClasses, TeacherMyClasses } from "@/components/teacher/teacher-my-classes";
+import { teacherBottomTabs } from "@/components/teacher/teacher-tabs";
 import type { ClassAttendanceAction } from "@/components/academy/attendance/class-attendance-controls";
 import { AttendanceLateDialog, type LateDialogTarget } from "@/components/academy/attendance/attendance-late-dialog";
 import { slotsOnWeekday } from "@/lib/academy/class-schedule";
@@ -17,7 +18,6 @@ import {
   type AttendanceCancelTarget,
   type KnownClassRecord,
 } from "@/components/academy/attendance/attendance-cancel-dialog";
-import { HomeTabIcon } from "@/components/dashboard/attn-tab-logo";
 import { DashboardBottomScrim } from "@/components/dashboard/dashboard-bottom-scrim";
 import { DashboardNotificationsModal } from "@/components/dashboard/dashboard-notifications-modal";
 import { DashboardRoleHeader } from "@/components/dashboard/dashboard-role-header";
@@ -497,16 +497,8 @@ function TeacherDashboard() {
               ? [{ label: "학원 관리 화면", onSelectAction: () => router.push(academyPath(academyId)) }]
               : undefined
           }
-          bottomTabs={[
-            {
-              id: "home",
-              label: "홈",
-              iconAction: (active: boolean) => <HomeTabIcon active={active} />,
-              active: true,
-              // "/"는 위임 직원을 학원 5탭으로 보내므로 이 화면에 머문다
-              onSelectAction: () => router.push("/teacher"),
-            },
-          ]}
+          // [홈]은 "/teacher" — "/"는 위임 직원을 학원 5탭으로 보내므로 이 화면에 머문다
+          bottomTabs={teacherBottomTabs((p) => router.push(p), "home")}
           onLogoutAction={() => void onLogout()}
           logoutBusy={logoutBusy}
           profile={headerProfile}

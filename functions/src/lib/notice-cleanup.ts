@@ -1,6 +1,6 @@
 import * as admin from "firebase-admin";
-import { FieldValue } from "firebase-admin/firestore";
-import { batchDeleteRefs, deleteQueryDocs } from "./firestore-cleanup";
+import { FieldValue, type DocumentReference } from "firebase-admin/firestore";
+import { batchDeleteRefs, chunkArray, deleteQueryDocs } from "./firestore-cleanup";
 import {
   noticeBellRef,
   noticePinsRef,
@@ -138,8 +138,9 @@ async function targetChildIdsInTx(
 
 /**
  * 원생–보호자 연결이 끊긴 계정의 벨(R7) — 지금 값을 다시 읽어 맞춘다(같은 이벤트가 여러 번 와도 같은 결과).
+ * 공지 벨 먼저(하나씩), 그다음 출결 벨(수백 개까지 쌓이므로 400개씩).
  * - 공지 벨: **지금** 대상 자녀가 하나도 없으면 지움(기록의 `studentIds`는 믿지 않음).
- * - 그 원생의 출결 벨: 그 사이 다시 연결됐으면 남기고, 아니면 지움.
+ * - 그 원생의 출결 벨: 그 사이 다시 연결됐으면 남기고, 아니면 지움 — 확인과 지우기는 묶음마다 한 트랜잭션.
  */
 export async function cleanupBellsAfterUnlink(
   db: admin.firestore.Firestore,
@@ -150,6 +151,7 @@ export async function cleanupBellsAfterUnlink(
   await mapLimit(removedUids, CONCURRENCY, async (uid) => {
     if (!uid || uid.includes("/")) return;
     const bells = await userBells(db, uid).where("academyId", "==", academyId).get();
+    const attendance: DocumentReference[] = [];
     for (const bell of bells.docs) {
       if (bell.get("kind") === "notice") {
         const noticeId = String(bell.get("noticeId") ?? "");
@@ -158,11 +160,15 @@ export async function cleanupBellsAfterUnlink(
           if ((await targetChildIdsInTx(tx, db, academyId, noticeId, uid)).length === 0) tx.delete(bell.ref);
         });
       } else if (bell.get("studentId") === studentId) {
-        await db.runTransaction(async (tx) => {
-          const student = await tx.get(studentsCol(db, academyId).doc(studentId));
-          if (!readUidList(student.get("parentUids")).includes(uid)) tx.delete(bell.ref);
-        });
+        attendance.push(bell.ref);
       }
+    }
+    for (const refs of chunkArray(attendance, 400)) {
+      await db.runTransaction(async (tx) => {
+        const student = await tx.get(studentsCol(db, academyId).doc(studentId));
+        if (readUidList(student.get("parentUids")).includes(uid)) return;
+        for (const ref of refs) tx.delete(ref);
+      });
     }
   });
 }

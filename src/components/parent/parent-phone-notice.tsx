@@ -67,7 +67,8 @@ const btnSecondary =
  */
 export function ParentPhoneNoticeGate({ refreshKey }: { refreshKey: number }) {
   const pathname = usePathname();
-  const active = pathname === "/parent" || pathname.startsWith("/parent/settings");
+  const active =
+    pathname === "/parent" || pathname.startsWith("/parent/settings") || pathname.startsWith("/parent/notices");
   const [account, setAccount] = useState<Account | null>(null);
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
   const [sheet, setSheet] = useState<Notice | null>(null);

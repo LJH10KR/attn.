@@ -111,7 +111,7 @@ async function seedParent(account, displayName, { status = "active", academyId =
 }
 const parentDoc = async (account, academyId = A) =>
   (await db.doc(`academies/${academyId}/parents/${account.uid}`).get()).data();
-/** 연결 요약 트리거가 끝남 = 학부모 문서의 `linkedStudentIds`가 그 값(벨 정리는 그 앞에서 끝남) */
+/** 연결 요약 트리거가 그 값을 맞춤 = 학부모 문서의 `linkedStudentIds`(벨 정리는 그 뒤라 이것만으로는 끝이 아님) */
 const linked = async (account, ids, academyId = A) => {
   const want = JSON.stringify([...ids].sort());
   let got = "";
@@ -654,6 +654,25 @@ await relink("v2", [v]);
 await linked(v, ["v1", "v2", "v3"]);
 await unlinkAndSettle(v, "v1");
 assert.ok(await bell(v, later), "나중에 연결된 형제가 대상이면 남음");
+
+// 출결 벨이 많아도(400개씩 두 묶음) 해제한 원생 것만 모두 지움 — 형제 것은 남음
+await relink("v1", [v]);
+await linked(v, ["v1", "v2", "v3"]);
+const bellsFor = async (sid) =>
+  (await db.collection(`users/${v.uid}/dashboardBellItems`).where("studentId", "==", sid).get()).size;
+const many1 = db.batch();
+for (let i = 0; i < 401; i++) {
+  many1.set(db.doc(`users/${v.uid}/dashboardBellItems/many-v1-${i}`), { kind: "arrival", academyId: A, studentId: "v1" });
+}
+await many1.commit();
+for (let i = 0; i < 30; i++) {
+  await db.doc(`users/${v.uid}/dashboardBellItems/many-v2-${i}`).set({ kind: "departure", academyId: A, studentId: "v2" });
+}
+const keptV2 = await bellsFor("v2");
+assert.ok(keptV2 >= 30);
+await unlinkAndSettle(v, "v1");
+await waitFor(async () => (await bellsFor("v1")) === 0, "해제한 원생의 출결 벨 전부");
+assert.equal(await bellsFor("v2"), keptV2, "형제의 출결 벨은 그대로");
 
 // ========== 15. 알림 없는 제목 수정 — 벨 종류별 문구, 지운 벨은 되살리지 않음(R8) ==========
 const three = await seedNotice(["s1", "s4"], { kind: "all", title: "옛 제목" });

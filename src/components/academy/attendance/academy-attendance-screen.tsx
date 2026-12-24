@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useAcademyShell } from "@/components/academy/academy-shell";
 import {
@@ -26,6 +27,7 @@ import { StudentDetailSheet, STUDENT_STATUS_BADGE_CLASS } from "@/components/aca
 import { useStudentDetailParam } from "@/components/academy/student-detail/use-student-detail-param";
 import { ModalPortal } from "@/components/ui/modal-portal";
 import { arrivalSummary, departureSummary, reasonLabel } from "@/lib/academy/attendance-labels";
+import { cancellationNoticeSubPath } from "@/lib/notice/notice-format";
 import {
   ATTENDANCE_BATCH_MAX,
   dateLabel,
@@ -113,7 +115,7 @@ export function AcademyAttendanceScreen() {
   const weekday = weekdayOfDate(date);
   const [filter, setFilter] = useState<string>(ROSTER_FILTER_ALL);
   const [retry, setRetry] = useState(0);
-  const [notice, setNotice] = useState<{ text: string; ok: boolean } | null>(null);
+  const [notice, setNotice] = useState<{ text: string; ok: boolean; shareHref?: string } | null>(null);
   const [detail, setDetail] = useState<DetailTarget | null>(null);
   const [cancelTarget, setCancelTarget] = useState<AttendanceCancelTarget | null>(null);
   const [selecting, setSelecting] = useState<string | null>(null);
@@ -517,6 +519,11 @@ export function AcademyAttendanceScreen() {
           }`}
         >
           {notice.text}
+          {notice.shareHref ? (
+            <Link href={notice.shareHref} className="ml-2 inline-block font-semibold underline" data-cancellation-notice>
+              공지로 알리기
+            </Link>
+          ) : null}
         </p>
       ) : null}
 
@@ -785,6 +792,10 @@ export function AcademyAttendanceScreen() {
               setNotice({
                 text: classCancellationNotice({ className: cancelSheet.className, date, cancelled: p.cancelled, changed: o.changed }),
                 ok: true,
+                // 3-E 결정 9 — 휴강 권한(이 화면)과 공지 권한이 모두 있을 때
+                ...(p.cancelled && o.changed && permissions.can("lessons.notices")
+                  ? { shareHref: href(cancellationNoticeSubPath(cancelSheet.classId, cancelSheet.className, date)) }
+                  : {}),
               });
             }
             return o;

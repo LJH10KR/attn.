@@ -11,39 +11,52 @@ import {
 import {
   STUDENT_STATUSES,
   STUDENT_STATUS_LABELS,
+  type DisplayGrade,
   type StudentStatus,
 } from "@/lib/academy/student-profile";
-import type { StudentVM } from "@/lib/academy/student-row";
-import type { AcademyClassBrief } from "@/lib/academy/use-academy-classes";
+import type { AcademyClassStatus } from "@/lib/firebase/attn-schema";
 
 /**
  * 원생 다중 선택 목록(9-3) — 반 배정(2-F), 청구·공지 대상 선택(3·4단계)에서 같이 쓴다.
  * - 선택은 부모가 가진다(`selectedIds`/`onChangeAction`). 필터·검색으로 안 보이는 원생도 선택은 유지되고 "선택 n명"에 들어간다.
  * - "보이는 원생 모두 선택/해제"는 지금 보이면서 `disabledIds`가 아닌 원생에만 적용한다.
  * - 프리셋 탭(예: 배정됨/미배정)은 `ignoreFilters`면 상태·반·학년 필터를 건너뛴다(검색만 적용).
+ * - 원생 문서를 직접 읽지 않는 화면(서버가 준 가벼운 목록)도 쓴다 — 없는 값은 검색·필터에서 빠진다.
  */
-export type StudentMultiSelectPreset = {
+export type MultiSelectStudent = {
+  id: string;
+  name: string;
+  status: StudentStatus;
+  classIds: readonly string[];
+  gradeLabel?: string | null;
+  displayGrade?: DisplayGrade | null;
+  school?: string;
+  phone?: string;
+  guardians?: readonly { phone: string; name: string | null }[];
+};
+
+export type StudentMultiSelectPreset<S extends MultiSelectStudent = MultiSelectStudent> = {
   id: string;
   label: string;
-  filter: (s: StudentVM) => boolean;
+  filter: (s: S) => boolean;
   /** 이 탭에서는 상태·반·학년 필터를 적용하지 않음 — 예: 반 배정 "배정됨"(퇴원 원생도 빼려면 보여야 함) */
   ignoreFilters?: boolean;
 };
 
 type StatusFilter = StudentStatus | "all";
 
-export type StudentMultiSelectProps = {
+export type StudentMultiSelectProps<S extends MultiSelectStudent = MultiSelectStudent> = {
   /** 표시 순서 그대로(보통 이름순) */
-  students: readonly StudentVM[];
+  students: readonly S[];
   selectedIds: readonly string[];
   onChangeAction: (next: string[]) => void;
-  presets?: readonly StudentMultiSelectPreset[];
+  presets?: readonly StudentMultiSelectPreset<S>[];
   defaultPresetId?: string;
   /** 상태 칩 보이기(기본 참) */
   statusChips?: boolean;
   defaultStatus?: StatusFilter;
   /** 주면 반 필터를 보여 준다 */
-  classes?: readonly AcademyClassBrief[];
+  classes?: readonly { id: string; name: string; status?: AcademyClassStatus }[];
   /** 학년 필터 보이기(기본 참) */
   gradeFilter?: boolean;
   /** 고를 수 없는 원생(선택돼 있으면 해제만 가능) */
@@ -51,10 +64,11 @@ export type StudentMultiSelectProps = {
   /** 고를 수 없는 행에 붙는 짧은 안내 */
   disabledHint?: string;
   /** 행 오른쪽 배지(예: "다른 반 2") */
-  badge?: (s: StudentVM) => ReactNode;
+  badge?: (s: S) => ReactNode;
   /** 행의 "정보" 버튼 — 학생 상세 시트 열기 */
   onOpenStudentAction?: (studentId: string) => void;
   disabled?: boolean;
+  searchPlaceholder?: string;
 };
 
 const chipClass = (active: boolean) =>
@@ -65,7 +79,7 @@ const chipClass = (active: boolean) =>
 const selectChipClass =
   "min-w-0 shrink-0 rounded-full border border-neutral-300/70 bg-white/60 px-3 py-1.5 text-xs font-medium text-neutral-700";
 
-export function StudentMultiSelect({
+export function StudentMultiSelect<S extends MultiSelectStudent>({
   students,
   selectedIds,
   onChangeAction,
@@ -80,7 +94,8 @@ export function StudentMultiSelect({
   badge,
   onOpenStudentAction,
   disabled = false,
-}: StudentMultiSelectProps) {
+  searchPlaceholder = "이름·학교·번호로 검색",
+}: StudentMultiSelectProps<S>) {
   const [presetId, setPresetId] = useState<string | null>(defaultPresetId ?? presets?.[0]?.id ?? null);
   const [status, setStatus] = useState<StatusFilter>(defaultStatus);
   const [classFilter, setClassFilter] = useState<string>("all");
@@ -101,9 +116,12 @@ export function StudentMultiSelect({
         if (classes && classFilter !== "all" && classFilter !== "none" && !s.classIds.includes(classFilter)) {
           return false;
         }
-        if (showGrade && grade !== "all" && gradeGroup(s.displayGrade) !== grade) return false;
+        if (showGrade && grade !== "all" && gradeGroup(s.displayGrade ?? null) !== grade) return false;
       }
-      return studentMatchesSearch(s, q);
+      return studentMatchesSearch(
+        { name: s.name, school: s.school ?? "", phone: s.phone ?? "", guardians: s.guardians ?? [] },
+        q,
+      );
     });
   }, [students, preset, statusChips, status, classes, classFilter, showGrade, grade, queryText]);
 
@@ -155,7 +173,7 @@ export function StudentMultiSelect({
       <input
         type="search"
         className="w-full rounded-2xl border border-neutral-300/60 bg-white/50 px-4 py-2.5 text-sm text-foreground shadow-inner outline-none placeholder:text-neutral-400 focus:border-[#4a90e2]/50 focus:bg-white/70"
-        placeholder="이름·학교·번호로 검색"
+        placeholder={searchPlaceholder}
         value={queryText}
         onChange={(e) => setQueryText(e.target.value)}
         aria-label="원생 검색"

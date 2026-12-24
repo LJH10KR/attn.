@@ -32,3 +32,26 @@ export function HomeTabIcon({ active }: { active: boolean }) {
     </svg>
   );
 }
+
+/** 하단 탭 "공지" — 확성기 */
+export function NoticeTabIcon({ active }: { active: boolean }) {
+  return (
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden>
+      <path
+        d="M4 9.5h3.5L17 5v14l-9.5-4.5H4a1 1 0 01-1-1v-3a1 1 0 011-1z"
+        stroke="currentColor"
+        strokeWidth={active ? 2 : 1.6}
+        strokeLinejoin="round"
+        fill="currentColor"
+        fillOpacity={active ? 0.14 : 0}
+      />
+      <path
+        d="M7.5 14.5l1.2 5h2.6l-.8-3.8M20 10.5v3"
+        stroke="currentColor"
+        strokeWidth={active ? 2 : 1.6}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}

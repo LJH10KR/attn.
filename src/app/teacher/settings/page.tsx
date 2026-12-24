@@ -9,7 +9,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PhoneChangeSheet } from "@/components/phone-verification/phone-change-sheet";
 import { formatKrPhoneDisplay } from "@/lib/phone/kr-phone";
 import { octomoPhoneKey } from "@/lib/phone/octomo-phone-key";
-import { HomeTabIcon } from "@/components/dashboard/attn-tab-logo";
 import { DashboardBottomScrim } from "@/components/dashboard/dashboard-bottom-scrim";
 import { DashboardRoleHeader } from "@/components/dashboard/dashboard-role-header";
 import {
@@ -17,6 +16,7 @@ import {
   TeacherPasswordSettingsCard,
 } from "@/components/teacher/teacher-account-settings-cards";
 import { TeacherGoogleLinkCard } from "@/components/teacher/teacher-google-link-card";
+import { teacherBottomTabs } from "@/components/teacher/teacher-tabs";
 import { SettingsAccordionItem } from "@/components/ui/settings-accordion-item";
 import {
   getFirebaseAuth,
@@ -198,15 +198,7 @@ export default function TeacherSettingsPage() {
           onBackAction={() => router.back()}
           backAriaLabel="선생님 대시보드로 돌아가기"
           onHomeAction={() => router.push("/")}
-          bottomTabs={[
-            {
-              id: "home",
-              label: "홈",
-              iconAction: (active: boolean) => <HomeTabIcon active={active} />,
-              active: true,
-              onSelectAction: () => router.push("/"),
-            },
-          ]}
+          bottomTabs={teacherBottomTabs((p) => router.push(p), "home", "/")}
           onLogoutAction={() => void onLogout()}
           logoutBusy={logoutBusy}
           profile={headerProfile}

@@ -3,6 +3,7 @@
 import { FirebaseError } from "firebase/app";
 import { collection, getDocs } from "firebase/firestore";
 import { httpsCallable } from "firebase/functions";
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AcademyPanelRefreshButton } from "@/components/academy/academy-panel-refresh-button";
 import { useAcademyShell } from "@/components/academy/academy-shell";
@@ -19,6 +20,8 @@ import {
 } from "@/components/academy/classes/class-form-sheet";
 import { StudentDetailSheet } from "@/components/academy/student-detail/student-detail-sheet";
 import { useStudentDetailParam } from "@/components/academy/student-detail/use-student-detail-param";
+import { academyPath } from "@/lib/academy/academy-routes";
+import { cancellationNoticeSubPath } from "@/lib/notice/notice-format";
 import { scheduleSummary, slotsOnWeekday } from "@/lib/academy/class-schedule";
 import { compareStudentsByName, docToStudent, type StudentVM } from "@/lib/academy/student-row";
 import { useAcademyClasses, type AcademyClassBrief } from "@/lib/academy/use-academy-classes";
@@ -67,6 +70,8 @@ export function AcademyClassesScreen() {
   const [studentsOk, setStudentsOk] = useState(false);
   const [studentsError, setStudentsError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  /** 방금 저장한 휴강의 [공지로 알리기] — 안내 줄이 그 휴강 안내일 때만 */
+  const [cancelShare, setCancelShare] = useState<{ text: string; href: string } | null>(null);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("active");
   const [reorderDraft, setReorderDraft] = useState<AcademyClassBrief[] | null>(null);
   const [reorderBusy, setReorderBusy] = useState(false);
@@ -213,6 +218,11 @@ export function AcademyClassesScreen() {
           role="status"
         >
           {notice}
+          {cancelShare && cancelShare.text === notice ? (
+            <Link href={cancelShare.href} className="ml-2 inline-block font-semibold underline" data-cancellation-notice>
+              공지로 알리기
+            </Link>
+          ) : null}
         </p>
       ) : null}
       {studentsError ? (
@@ -447,8 +457,14 @@ export function AcademyClassesScreen() {
           onSubmitAction={async (p) => {
             const o = await cancelFix.setCancellation({ classId: cancelClass.id, date: today.date, via: "class_list", ...p });
             if (o.ok) {
-              setNotice(
-                classCancellationNotice({ className: cancelClass.name, date: today.date, cancelled: p.cancelled, changed: o.changed }),
+              const text = classCancellationNotice({
+                className: cancelClass.name, date: today.date, cancelled: p.cancelled, changed: o.changed,
+              });
+              setNotice(text);
+              setCancelShare(
+                p.cancelled && o.changed && permissions.can("lessons.notices")
+                  ? { text, href: academyPath(academyId, cancellationNoticeSubPath(cancelClass.id, cancelClass.name, today.date)) }
+                  : null,
               );
             }
             return o;

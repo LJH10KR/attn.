@@ -11,6 +11,7 @@ export default function AcademyNotificationLogPage() {
       storageScopeKey={`academy_${academyId}`}
       // 3-B 다시 보내기 — 원장·출결 권한(서버도 같은 조건)
       canResend={permissions.can("lessons.attendance")}
+      includeNotices
     />
   );
 }

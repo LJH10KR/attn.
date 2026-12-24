@@ -13,6 +13,7 @@ import {
 } from "firebase/messaging";
 import { getFirebaseAuth, getFirebaseDb, getFirebaseFunctions } from "@/lib/firebase/client-app";
 import { getFirebaseWebVapidKey, isFirebaseEmulatorEnabled, isWebPushConfigured } from "@/lib/firebase/config";
+import { isForegroundPushType } from "@/lib/firebase/foreground-push";
 import { setAppIconBadgeFromPushData } from "@/lib/ios/app-badge";
 
 /** 마지막으로 서버에 동기화한 FCM 토큰 — 로그아웃·계정 전환 시 제거 */
@@ -278,7 +279,7 @@ export function subscribeForegroundMessages(
       const d = payload.data;
       if (!d) return;
       setAppIconBadgeFromPushData(d);
-      if (d.type !== "attendance" && d.type !== "tuition_reminder" && d.type !== "session_payment_reminder") return;
+      if (!isForegroundPushType(d.type)) return;
       const body = typeof d.body === "string" ? d.body : "";
       if (body) onPayload(body, d);
     });
