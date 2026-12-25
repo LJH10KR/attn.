@@ -77,7 +77,6 @@ export function AcademyParentsScreen() {
   const [accounts, setAccounts] = useState<ParentAccountVM[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [nowMs, setNowMs] = useState(() => Date.now());
   const [notice, setNotice] = useState<string | null>(null);
   const [filter, setFilter] = useState<GuardianFilter>("all");
   const [search, setSearch] = useState("");
@@ -96,7 +95,6 @@ export function AcademyParentsScreen() {
       list.sort(compareStudentsByName);
       setStudents(list);
       setAccounts(parentSnap.docs.map((d) => docToParentAccount(d.id, d.data() as Record<string, unknown>)));
-      setNowMs(Date.now());
       setLoadError(null);
     } catch {
       setLoadError("학부모·원생 목록을 불러오지 못했습니다.");
@@ -125,10 +123,10 @@ export function AcademyParentsScreen() {
   useEffect(() => clearFollowUps, [clearFollowUps]);
 
   const groups = useMemo(() => buildGuardianDirectory(students, accounts), [students, accounts]);
-  const counts = useMemo(() => guardianFilterCounts(groups, nowMs), [groups, nowMs]);
+  const counts = useMemo(() => guardianFilterCounts(groups), [groups]);
   const visible = useMemo(
-    () => groups.filter((g) => groupMatchesFilter(g, filter, nowMs) && groupMatchesSearch(g, search)),
-    [groups, filter, nowMs, search],
+    () => groups.filter((g) => groupMatchesFilter(g, filter) && groupMatchesSearch(g, search)),
+    [groups, filter, search],
   );
   const matchedVisible = visible.filter((g) => !g.unmatched);
   const unmatchedVisible = visible.filter((g) => g.unmatched);
@@ -189,7 +187,7 @@ export function AcademyParentsScreen() {
 
   const renderGroupCard = (g: GuardianGroup) => {
     const rep = g.accounts[0] ?? null;
-    const push = rep ? parentPushState(rep, nowMs) : null;
+    const push = rep ? parentPushState(rep) : null;
     const relationText = g.relationIds.map((id) => guardianRelationLabel(id, relations)).join(", ");
     return (
       <li key={g.key}>
@@ -430,7 +428,6 @@ export function AcademyParentsScreen() {
           group={shownGroup}
           relations={relations}
           canBilling={canBilling}
-          nowMs={nowMs}
           notice={notice}
           escapeBlocked={studentOpen || linkTarget !== null || createTarget !== null}
           onOpenStudentAction={(id) => detail.open(id)}

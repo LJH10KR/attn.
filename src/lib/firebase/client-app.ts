@@ -10,6 +10,7 @@ import {
   isFirebaseConfigured,
   isFirebaseEmulatorEnabled,
 } from "./config";
+import { muteFunctionsPushToken } from "./mute-functions-push-token";
 
 let authEmulatorConnected = false;
 let firestoreEmulatorConnected = false;
@@ -82,6 +83,7 @@ export async function getFirebaseDbAfterAuthReady(): Promise<Firestore> {
 export function getFirebaseFunctions(): Functions {
   const app = getFirebaseApp();
   const functions = getFunctions(app, FIREBASE_FUNCTIONS_REGION);
+  muteFunctionsPushToken(functions);
   if (typeof window !== "undefined" && isFirebaseEmulatorEnabled() && !functionsEmulatorConnected) {
     connectFunctionsEmulator(functions, "127.0.0.1", 5001);
     functionsEmulatorConnected = true;

@@ -68,7 +68,6 @@ export function GuardianDetailSheet({
   group,
   relations,
   canBilling,
-  nowMs,
   notice,
   escapeBlocked = false,
   onOpenStudentAction,
@@ -82,7 +81,6 @@ export function GuardianDetailSheet({
   group: GuardianGroup;
   relations: readonly AcademyOptionItem[];
   canBilling: boolean;
-  nowMs: number;
   /**
    * 결과 안내(비활성화·연결 해제·연결 결과 등) — 목록 화면의 안내는 이 전체 화면 시트 아래에 가려지므로
    * 시트 안에도 같은 문구를 보여 준다
@@ -490,7 +488,7 @@ export function GuardianDetailSheet({
                 <ul className="divide-y divide-neutral-200/70">
                   {group.accounts.map((a) => {
                     const acts = parentAccountActions(a);
-                    const push = parentPushState(a, nowMs);
+                    const push = parentPushState(a);
                     return (
                       <li key={a.uid} className="space-y-2 py-2.5">
                         <div className="flex items-center gap-2">

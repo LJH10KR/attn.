@@ -3,10 +3,6 @@ import { FieldValue, Timestamp } from "firebase-admin/firestore";
 import { HttpsError } from "firebase-functions/v2/https";
 import * as logger from "firebase-functions/logger";
 import {
-  createAttendancePushDeliveryDoc,
-  deliverAttendancePushOnce,
-} from "./attendance-push-delivery";
-import {
   ATTENDANCE_DAILY_CHANGE_PUSH_LIMIT,
   isNotifyEnabled,
   readNotifySettings,
@@ -14,6 +10,7 @@ import {
   type AttendanceNotifyKind,
   type AttendanceNotifyType,
 } from "./lib/attendance-rules";
+import { sendParentAppPush } from "./lib/parent-push";
 import { resolveParentRecipients } from "./lib/parent-recipients";
 
 /** 기간 결석 요약 알림의 같은 원생 연속 전송 간격 */
@@ -53,8 +50,9 @@ export type AttendanceNotifyOutcome =
   | {
       ok: true;
       sent: 0;
-      /** muted = 학원 출결 설정에서 끈 종류(3-B ★9 — 알림 기록만, 벨·푸시 없음) */
-      reason: "no_parent" | "parent_opt_out" | "no_token" | "cooldown" | "daily_limit" | "muted";
+      /** muted = 학원 출결 설정에서 끈 종류(3-B ★9 — 알림 기록만, 벨·푸시 없음) · failed = 일시 오류로 아무 기기도 못 받음 */
+      reason: "no_parent" | "parent_opt_out" | "no_token" | "cooldown" | "daily_limit" | "muted" | "failed";
+      failureCount?: number;
     };
 
 export function rateLimitRef(
@@ -196,7 +194,7 @@ export async function sendStudentAttendanceNotificationCore(
         : { context: notify.context };
   const lateFields = kind === "late" && params.lateMinutes ? { lateMinutes: params.lateMinutes } : {};
 
-  const notifRef = await db.collection(`academies/${academyId}/attendanceNotifications`).add({
+  await db.collection(`academies/${academyId}/attendanceNotifications`).add({
     kind,
     ...contextFields,
     ...actionFields,
@@ -223,7 +221,7 @@ export async function sendStudentAttendanceNotificationCore(
 
   const bellKind = bellKindFor(notify, kind);
 
-  // 연결된 활성 보호자마다 벨 + 푸시(전달 문서는 수신자별 — 재시도도 수신자별)
+  // 연결된 활성 보호자마다 벨 + 푸시
   const outcomes = await Promise.all(
     recipients.map(async (recipientUid) => {
       const userRef = db.doc(`users/${recipientUid}`);
@@ -243,33 +241,15 @@ export async function sendStudentAttendanceNotificationCore(
         createdAt: FieldValue.serverTimestamp(),
       });
 
-      const userSnap = await userRef.get();
-      if (!userSnap.exists || userSnap.get("pushNotificationsEnabled") !== true) {
-        return { sent: 0, failureCount: 0, skip: "parent_opt_out" as const };
-      }
-      const subsSnap = await userRef.collection("pushSubscriptions").get();
-      const hasToken = subsSnap.docs.some((d) => {
-        const t = d.get("token");
-        return typeof t === "string" && t.length > 20;
-      });
-      if (!hasToken) {
-        return { sent: 0, failureCount: 0, skip: "no_token" as const };
-      }
-
-      const deliveryId = `${notifRef.id}_${recipientUid}`;
-      await createAttendancePushDeliveryDoc(db, {
-        deliveryId,
+      return sendParentAppPush(db, recipientUid, {
+        body,
+        type: "attendance",
+        url: "/parent",
+        status: kind,
         academyId,
         studentId,
-        recipientUid,
-        kind,
         studentName,
-        body,
       });
-      const result = await deliverAttendancePushOnce(db, deliveryId, {
-        allowScheduleRetries: true,
-      });
-      return { ...result, skip: null };
     }),
   ).catch((e) => {
     logger.error("sendStudentAttendanceNotificationCore", e);
@@ -277,11 +257,12 @@ export async function sendStudentAttendanceNotificationCore(
   });
 
   const sent = outcomes.reduce((n, o) => n + o.sent, 0);
-  const failureCount = outcomes.reduce((n, o) => n + o.failureCount, 0);
-  if (sent === 0 && failureCount === 0) {
-    // 아무에게도 보내지 못함 — 한 명이라도 기기가 없으면 no_token, 모두 꺼 두었으면 parent_opt_out
-    const reasonOut = outcomes.some((o) => o.skip === "no_token") ? "no_token" : "parent_opt_out";
-    return { ok: true as const, sent: 0, reason: reasonOut };
+  const failureCount = outcomes.reduce((n, o) => n + o.failed, 0);
+  if (sent === 0) {
+    // 아무에게도 못 보냄 — 일시 오류 > 받을 기기가 없는 보호자가 있음 > 모두 꺼 둠
+    const reasonOut =
+      failureCount > 0 ? "failed" : outcomes.some((o) => o.skip === "no_token") ? "no_token" : "parent_opt_out";
+    return { ok: true as const, sent: 0, reason: reasonOut, failureCount };
   }
   return { ok: true as const, sent, failureCount };
 }

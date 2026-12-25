@@ -20,6 +20,7 @@ import { KrPhoneInput } from "@/components/ui/kr-phone-input";
 import { PasswordInput } from "@/components/ui/password-input";
 import { ProcessStatusModal } from "@/components/ui/process-status-modal";
 import { ensureAppCheck, oneShotCallable } from "@/lib/firebase/app-check";
+import { performLogout } from "@/lib/auth/perform-logout";
 import { getFirebaseAuth, getFirebaseFunctions } from "@/lib/firebase/client-app";
 import { isFirebaseConfigured } from "@/lib/firebase/config";
 import { currentConsentPayload } from "@/lib/legal/legal-docs";
@@ -277,7 +278,7 @@ function StaffJoinForm() {
           <p>다른 계정으로 로그인되어 있습니다. 로그아웃한 뒤 가입해 주세요.</p>
           <button
             type="button"
-            onClick={() => void signOut(getFirebaseAuth())}
+            onClick={() => void performLogout().catch(() => setError("로그아웃에 실패했습니다."))}
             className="mt-2 rounded-[8px] border border-amber-800/20 bg-white/70 px-3 py-2 font-medium"
           >
             로그아웃

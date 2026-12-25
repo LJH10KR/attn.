@@ -2,16 +2,25 @@ import * as crypto from "node:crypto";
 import * as admin from "firebase-admin";
 import { FieldValue } from "firebase-admin/firestore";
 import { onCall, HttpsError } from "firebase-functions/v2/https";
-import { pruneStalePushSubscriptions } from "./push-subscription-delivery";
+import { PUSH_MAX_SUBSCRIPTIONS_PER_USER, syncParentPushSummary } from "./push-subscription-delivery";
 import { actorHasPermission, resolveAcademyActor } from "./lib/academy-access";
 import { readUidList } from "./lib/parent-recipients";
 import { assertNotKiosk } from "./lib/kiosk-auth";
 
+/** 구독 문서 이름 — 토큰 해시 */
+function subscriptionId(token: string): string {
+  return crypto.createHash("sha256").update(token).digest("hex").slice(0, 48);
+}
+
+function readToken(raw: unknown): string {
+  return typeof raw === "string" ? raw.trim() : "";
+}
+
 /**
- * 학부모 푸시 구독 동기화 — 토큰 저장/삭제는 Admin만 수행해 클라이언트 규칙과 무관하게 일관되게 유지합니다.
- *
- * 기기 정책: 최근 동기화 토큰을 우선하되, 롤오버·재실행 직후 구간을 위해 최대 3개까지 병행 유지합니다.
- * 오래된 구독(7일+)만 sync 시 정리합니다.
+ * 학부모 푸시 구독 동기화 — 토큰 저장/삭제는 Admin만 수행한다. 켜기·끄기 모두 **이 기기 문서**만 다룬다.
+ * - 켜기: 이 기기 문서를 쓰고 `previousToken`의 문서를 지운 뒤 문서 이름(`docId`)을 돌려준다. 기기 상한만 둔다.
+ * - 끄기(`fcmToken`): 이 기기만. 설정에서 마지막 기기를 끄면 계정 설정도 끄고, 로그아웃(`logout`)이면 둔다.
+ * - 끄기(토큰 없음 — 옛 앱): 모든 기기를 지우고 설정을 끈다.
  */
 export const syncParentPushSubscription = onCall(async (request) => {
   if (!request.auth?.uid) {
@@ -20,95 +29,53 @@ export const syncParentPushSubscription = onCall(async (request) => {
   assertNotKiosk(request.auth.token);
   const uid = request.auth.uid;
   const enabled = Boolean(request.data?.enabled);
-  const fcmTokenRaw = request.data?.fcmToken;
-  const fcmToken = typeof fcmTokenRaw === "string" ? fcmTokenRaw.trim() : "";
-  const clientAtMillisRaw = request.data?.clientAtMillis;
-  const clientAtMillis =
-    typeof clientAtMillisRaw === "number" && Number.isFinite(clientAtMillisRaw)
-      ? Math.floor(clientAtMillisRaw)
-      : undefined;
-  const syncModeRaw = request.data?.syncMode;
-  const syncMode = syncModeRaw === "force_rotate" ? "force_rotate" : "normal";
-  if (enabled && (!fcmToken || fcmToken.length < 80)) {
+  const fcmToken = readToken(request.data?.fcmToken);
+  if (enabled && fcmToken.length < 80) {
     throw new HttpsError("invalid-argument", "유효한 FCM 토큰이 필요합니다.");
   }
 
   const db = admin.firestore();
   const userRef = db.doc(`users/${uid}`);
+  const subsRef = userRef.collection("pushSubscriptions");
 
   if (!enabled) {
-    // 끄기는 구독 정리만 — `users/{uid}`가 없으면 새로 만들지 않는다(2-N: 탈퇴 직후 아직 유효한 토큰의 로그아웃 정리가
-    // 지운 사용자 문서를 다시 만들던 문제). 켜기는 그대로(문서를 만듦).
-    const subs = await userRef.collection("pushSubscriptions").get();
-    await db.runTransaction(async (tx) => {
+    const logout = Boolean(request.data?.logout);
+    // `users/{uid}`가 없으면 새로 만들지 않는다(2-N: 탈퇴 직후 아직 유효한 토큰의 로그아웃 정리가 지운 문서를 다시 만들던 문제)
+    const { pushEnabled, remaining } = await db.runTransaction(async (tx) => {
       const userSnap = await tx.get(userRef);
-      subs.docs.forEach((d) => tx.delete(d.ref));
-      if (userSnap.exists) {
-        tx.update(userRef, {
-          pushNotificationsEnabled: false,
-          updatedAt: FieldValue.serverTimestamp(),
-        });
+      const subs = await tx.get(subsRef);
+      const targets = fcmToken ? subs.docs.filter((d) => d.id === subscriptionId(fcmToken)) : subs.docs;
+      const remaining = subs.size - targets.length;
+      const keepSetting = fcmToken !== "" && (logout || remaining > 0);
+      targets.forEach((d) => tx.delete(d.ref));
+      if (userSnap.exists && !keepSetting) {
+        tx.update(userRef, { pushNotificationsEnabled: false, updatedAt: FieldValue.serverTimestamp() });
       }
+      return { pushEnabled: keepSetting && userSnap.get("pushNotificationsEnabled") === true, remaining };
     });
-    await syncParentPushSummary(db, uid, false, 0);
-    return { ok: true as const, pushNotificationsEnabled: false };
+    await syncParentPushSummary(db, uid, { pushEnabled, pushTokenCount: remaining });
+    return { ok: true as const, pushNotificationsEnabled: pushEnabled };
   }
 
-  const subId = crypto.createHash("sha256").update(fcmToken).digest("hex").slice(0, 48);
-  const subRef = userRef.collection("pushSubscriptions").doc(subId);
-
+  const docId = subscriptionId(fcmToken);
+  const previousToken = readToken(request.data?.previousToken);
   const batch = db.batch();
-  batch.set(subRef, {
-    token: fcmToken,
-    platform: "web",
-    updatedAt: FieldValue.serverTimestamp(),
-    invalidDeliveryCount: 0,
-  });
-  const tokenHash = crypto.createHash("sha256").update(fcmToken).digest("hex").slice(0, 16);
-  batch.set(
-    userRef,
-    {
-      pushNotificationsEnabled: true,
-      pushSubscriptionLastSyncedAt: FieldValue.serverTimestamp(),
-      pushLastSyncServerAt: FieldValue.serverTimestamp(),
-      pushLastSyncClientAtMillis: clientAtMillis ?? null,
-      pushLastSyncMode: syncMode,
-      pushLastSyncResult: "ok",
-      pushLastSyncTokenHash: tokenHash,
-      updatedAt: FieldValue.serverTimestamp(),
-    },
-    { merge: true },
-  );
+  batch.set(subsRef.doc(docId), { token: fcmToken, platform: "web", updatedAt: FieldValue.serverTimestamp() });
+  // 주 1회 갱신은 대개 같은 토큰 — 방금 쓴 문서를 지우면 안 됨
+  if (previousToken && previousToken !== fcmToken) batch.delete(subsRef.doc(subscriptionId(previousToken)));
+  batch.set(userRef, { pushNotificationsEnabled: true, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
   await batch.commit();
-  await pruneStalePushSubscriptions(userRef, subId);
-  const tokenCount = (await userRef.collection("pushSubscriptions").count().get()).data().count;
-  await syncParentPushSummary(db, uid, true, tokenCount);
 
-  return { ok: true as const, pushNotificationsEnabled: true };
+  const subs = (await subsRef.get()).docs;
+  const excess = subs
+    .filter((d) => d.id !== docId)
+    .sort((a, b) => (a.get("updatedAt")?.toMillis() ?? 0) - (b.get("updatedAt")?.toMillis() ?? 0))
+    .slice(0, Math.max(0, subs.length - PUSH_MAX_SUBSCRIPTIONS_PER_USER));
+  await Promise.all(excess.map((d) => d.ref.delete()));
+  await syncParentPushSummary(db, uid, { pushEnabled: true, pushTokenCount: subs.length - excess.length });
+
+  return { ok: true as const, pushNotificationsEnabled: true, docId };
 });
-
-/**
- * 학부모 관리 화면용 푸시 수신 상태 — 소속 학원의 `parents/{uid}` 문서에 요약을 남긴다
- * (학원 직원은 학부모의 `users` 문서를 읽을 수 없음). 학부모 문서가 없으면(직원 계정 등) 아무것도 안 함.
- */
-async function syncParentPushSummary(
-  db: FirebaseFirestore.Firestore,
-  uid: string,
-  enabled: boolean,
-  tokenCount: number,
-): Promise<void> {
-  const snaps = await db.collectionGroup("parents").where("authUid", "==", uid).limit(10).get();
-  if (snaps.empty) return;
-  const batch = db.batch();
-  for (const d of snaps.docs) {
-    batch.update(d.ref, {
-      pushEnabled: enabled,
-      pushTokenCount: tokenCount,
-      pushSyncedAt: FieldValue.serverTimestamp(),
-    });
-  }
-  await batch.commit();
-}
 
 function clampInt(raw: unknown, fallback: number, min: number, max: number): number {
   const n = typeof raw === "number" ? raw : Number(raw);

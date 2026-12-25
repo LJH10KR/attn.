@@ -4,6 +4,7 @@ import { Noto_Sans_KR } from "next/font/google";
 import { headers } from "next/headers";
 import { BootOverlayProvider } from "@/components/boot/boot-overlay";
 import { KioskSessionGuard } from "@/components/kiosk/kiosk-session-guard";
+import { PushAccountGuard } from "@/components/push/push-account-guard";
 import "./globals.css";
 
 const notoSansKr = Noto_Sans_KR({
@@ -38,6 +39,7 @@ export default async function RootLayout({
       >
         <BootOverlayProvider>
           <KioskSessionGuard />
+          <PushAccountGuard />
           {children}
         </BootOverlayProvider>
       </body>

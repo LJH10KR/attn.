@@ -149,18 +149,15 @@ export function compareAccountsForCard(a: ParentAccountVM, b: ParentAccountVM): 
 
 export type ParentPushState = "on" | "off" | "check";
 
-/** 동기화가 이보다 오래되면 "확인 필요" */
-export const PUSH_STALE_MS = 30 * 24 * 60 * 60 * 1000;
-
 /**
  * 푸시 상태 — 알림 수신자가 연결됨(active) 계정뿐이라(설계 4-5) **active일 때만** 판단, 그 밖은 null(표시 없음).
- * 동기화 기록 없음 → 확인 필요 / 꺼짐 / 토큰 0 또는 30일 넘게 동기화 없음 → 확인 필요 / 그 밖 → 켜짐.
+ * 등록 기록 없음 → 확인 필요 / 꺼짐 / 토큰 0 → 확인 필요 / 그 밖 → 켜짐.
  */
-export function parentPushState(a: ParentAccountVM, nowMs: number): ParentPushState | null {
+export function parentPushState(a: ParentAccountVM): ParentPushState | null {
   if (a.status !== "active") return null;
   if (a.pushSyncedAtMs == null) return "check";
   if (a.pushEnabled === false) return "off";
-  if (!a.pushTokenCount || nowMs - a.pushSyncedAtMs > PUSH_STALE_MS) return "check";
+  if (!a.pushTokenCount) return "check";
   return "on";
 }
 
@@ -421,7 +418,7 @@ export const GUARDIAN_FILTER_LABELS: Record<GuardianFilter, string> = {
   push: "푸시 확인 필요",
 };
 
-export function groupMatchesFilter(g: GuardianGroup, f: GuardianFilter, nowMs: number): boolean {
+export function groupMatchesFilter(g: GuardianGroup, f: GuardianFilter): boolean {
   switch (f) {
     case "all":
       return true;
@@ -434,7 +431,7 @@ export function groupMatchesFilter(g: GuardianGroup, f: GuardianFilter, nowMs: n
     case "inactive":
       return g.accounts.some((a) => a.status === "inactive");
     case "push":
-      return g.accounts.some((a) => parentPushState(a, nowMs) === "check");
+      return g.accounts.some((a) => parentPushState(a) === "check");
   }
 }
 
@@ -442,7 +439,7 @@ export function groupMatchesFilter(g: GuardianGroup, f: GuardianFilter, nowMs: n
  * 칩 숫자 — 계정 uid 기준 중복 없이(계정은 카드 1장에만 있으므로 카드를 돌며 계정을 세면 중복이 없다).
  * 미가입은 묶음 수, 전체는 카드 수.
  */
-export function guardianFilterCounts(groups: readonly GuardianGroup[], nowMs: number): Record<GuardianFilter, number> {
+export function guardianFilterCounts(groups: readonly GuardianGroup[]): Record<GuardianFilter, number> {
   const out: Record<GuardianFilter, number> = { all: groups.length, none: 0, linked: 0, unlinked: 0, inactive: 0, push: 0 };
   for (const g of groups) {
     if (isGroupUnregistered(g)) out.none += 1;
@@ -451,7 +448,7 @@ export function guardianFilterCounts(groups: readonly GuardianGroup[], nowMs: nu
       if (st === "linked") out.linked += 1;
       if (st === "unlinked") out.unlinked += 1;
       if (st === "inactive") out.inactive += 1;
-      if (parentPushState(a, nowMs) === "check") out.push += 1;
+      if (parentPushState(a) === "check") out.push += 1;
     }
   }
   return out;

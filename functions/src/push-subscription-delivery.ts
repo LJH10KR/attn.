@@ -1,279 +1,99 @@
 import * as admin from "firebase-admin";
-import { FieldValue, Timestamp, type DocumentReference } from "firebase-admin/firestore";
+import { FieldValue, type DocumentReference } from "firebase-admin/firestore";
 import * as logger from "firebase-functions/logger";
 
-/** FCM이 토큰을 더 이상 쓸 수 없다고 판단할 때 */
+/** FCM이 토큰을 더 이상 쓸 수 없다고 할 때만 구독을 지운다 — 그 밖의 오류는 일시 오류로 보고 둔다 */
 export const FCM_TOKEN_INVALID_CODES = new Set([
   "messaging/registration-token-not-registered",
   "messaging/invalid-registration-token",
 ]);
 
-/** 일시 오류 — 구독 문서를 삭제하지 않음 */
-export const FCM_NEVER_DELETE_SUBSCRIPTION_CODES = new Set([
-  "messaging/unavailable",
-  "messaging/internal-error",
-  "messaging/internal",
-  "messaging/server-unavailable",
-  "messaging/timeout",
-  "messaging/quota-exceeded",
-  "messaging/message-rate-exceeded",
-  "messaging/device-message-rate-exceeded",
-  "messaging/too-many-topics",
-  "messaging/payload-size-limit-exceeded",
-  "messaging/invalid-payload",
-  "messaging/invalid-package-name",
-  "messaging/mismatched-credential",
-  "messaging/sender-id-mismatch",
-  "messaging/third-party-auth-error",
-]);
+/** 계정당 기기 상한 — 넘으면 가장 오래전에 등록한 것부터 지운다(나이로는 지우지 않음) */
+export const PUSH_MAX_SUBSCRIPTIONS_PER_USER = 5;
 
-/** sync 직후 첫 전송이 무효로 나오는 iOS PWA 경계 구간 — 이 시간 동안은 삭제하지 않음 */
-export const PUSH_INVALID_DELETE_GRACE_MS = 3 * 60 * 1000;
+/** 절전 중인 기기에 늦게 가는 것을 줄이는 표준 웹 푸시 헤더 — 모든 푸시에 붙인다 */
+export const PUSH_WEBPUSH = { headers: { Urgency: "high" } };
 
-/** grace 이후 연속(누적) 무효 전송 이 횟수에 도달할 때만 구독 삭제 */
-export const PUSH_INVALID_FAILURES_BEFORE_DELETE = 2;
+export type PushTarget = { token: string; ref: DocumentReference };
 
-/** 롤오버·다기기 여유 — 사용자당 최대 구독 문서 수 */
-export const PUSH_MAX_SUBSCRIPTIONS_PER_USER = 3;
-
-/** 이 기간보다 오래된(현재 토큰 제외) 구독은 sync 시 정리 */
-export const PUSH_SUBSCRIPTION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
-
-export type PushTokenBucket = {
-  token: string;
-  refs: DocumentReference[];
-  /** 구독 문서 `updatedAt` 중 가장 최근(ms) */
-  updatedAtMillis: number;
-  /** 문서별 `invalidDeliveryCount` (없으면 0) */
-  invalidCounts: number[];
-};
-
-/** 로그용 — 전체 토큰을 남기지 않음 */
-export function fcmTokenPrefix(token: string): string {
-  if (token.length <= 12) return "[short]";
-  return `${token.slice(0, 8)}…`;
-}
-
-/** `pushSubscriptions` 서브컬렉션 조회 결과를 토큰별로 묶는다(동일 토큰 중복 구독 병합) */
-export function buildTokenBuckets(
-  subsSnap: FirebaseFirestore.QuerySnapshot,
-): PushTokenBucket[] {
-  const buckets: PushTokenBucket[] = [];
-  const indexByToken = new Map<string, number>();
-
-  for (const d of subsSnap.docs) {
-    const t = d.get("token");
-    if (typeof t !== "string" || t.length <= 20) continue;
-
-    const updatedAt = d.get("updatedAt") as Timestamp | undefined;
-    const millis = updatedAt?.toMillis() ?? 0;
-    const invalidDeliveryCount =
-      typeof d.get("invalidDeliveryCount") === "number"
-        ? (d.get("invalidDeliveryCount") as number)
-        : 0;
-
-    const existing = indexByToken.get(t);
-    if (existing !== undefined) {
-      buckets[existing]!.refs.push(d.ref);
-      buckets[existing]!.invalidCounts.push(invalidDeliveryCount);
-      buckets[existing]!.updatedAtMillis = Math.max(
-        buckets[existing]!.updatedAtMillis,
-        millis,
-      );
-    } else {
-      indexByToken.set(t, buckets.length);
-      buckets.push({
-        token: t,
-        refs: [d.ref],
-        updatedAtMillis: millis,
-        invalidCounts: [invalidDeliveryCount],
-      });
-    }
-  }
-
-  return buckets;
-}
-
-function graceDeadlineMs(userLastSyncedAt: Timestamp | undefined, bucket: PushTokenBucket): number {
-  const userMs = userLastSyncedAt?.toMillis() ?? 0;
-  return Math.max(userMs, bucket.updatedAtMillis) + PUSH_INVALID_DELETE_GRACE_MS;
+/** `pushSubscriptions` 조회 결과 → 보낼 대상(문서 이름이 토큰 해시라 토큰이 겹치지 않음) */
+export function readPushTargets(subsSnap: FirebaseFirestore.QuerySnapshot): PushTarget[] {
+  return subsSnap.docs.flatMap((d) => {
+    const token = d.get("token");
+    return typeof token === "string" && token.length > 20 ? [{ token, ref: d.ref }] : [];
+  });
 }
 
 /**
- * multicast 결과에 따라 구독을 갱신합니다. 무효 토큰은 grace·2회 누적 실패 후에만 삭제합니다.
+ * 학부모 관리 화면용 푸시 수신 상태 — 소속 학원의 `parents/{uid}` 문서에 요약을 남긴다
+ * (학원 직원은 학부모의 `users` 문서를 읽을 수 없음). 학부모 문서가 없으면(직원 계정 등) 아무것도 안 함.
+ * `pushEnabled`를 주지 않으면 개수만 고친다(보내다가 지웠을 때·비밀번호 재설정).
+ */
+export async function syncParentPushSummary(
+  db: admin.firestore.Firestore,
+  uid: string,
+  summary: { pushEnabled?: boolean; pushTokenCount: number },
+): Promise<void> {
+  const snaps = await db.collectionGroup("parents").where("authUid", "==", uid).limit(10).get();
+  if (snaps.empty) return;
+  const fields =
+    summary.pushEnabled === undefined ? summary : { ...summary, pushSyncedAt: FieldValue.serverTimestamp() };
+  const batch = db.batch();
+  for (const d of snaps.docs) batch.update(d.ref, fields);
+  await batch.commit();
+}
+
+/**
+ * 보낸 결과 반영 — 성공은 아무것도 쓰지 않고, 무효 토큰의 문서만 그 자리에서 지운다. 지운 개수를 돌려준다.
+ * 지우기·요약이 실패해도 던지지 않는다(이미 보낸 결과가 바뀌면 안 됨). 둘은 따로 커밋한다.
  */
 export async function applyMulticastDeliveryResults(params: {
   db: admin.firestore.Firestore;
   recipientUid: string;
-  userLastSyncedAt?: Timestamp;
-  buckets: PushTokenBucket[];
+  targets: PushTarget[];
   responses: admin.messaging.SendResponse[];
   logContext: string;
-}): Promise<{ removedCount: number; skippedGraceCount: number }> {
-  const { db, recipientUid, userLastSyncedAt, buckets, responses, logContext } = params;
-  const now = Date.now();
-  const toDelete: DocumentReference[] = [];
-  const toUpdate: { ref: DocumentReference; data: Record<string, unknown> }[] = [];
-  let skippedGraceCount = 0;
+}): Promise<number> {
+  const { db, recipientUid, targets, responses, logContext } = params;
+  const invalid: DocumentReference[] = [];
 
-  for (let i = 0; i < responses.length; i++) {
-    const r = responses[i];
-    const bucket = buckets[i];
-    if (!bucket) continue;
-
-    if (r.success) {
-      for (let j = 0; j < bucket.refs.length; j++) {
-        toUpdate.push({
-          ref: bucket.refs[j]!,
-          data: {
-            invalidDeliveryCount: 0,
-            lastDeliveredAt: FieldValue.serverTimestamp(),
-          },
-        });
-      }
-      continue;
-    }
-
+  responses.forEach((r, i) => {
+    const target = targets[i];
+    if (r.success || !target) return;
     const code = r.error?.code ?? "";
-    if (FCM_NEVER_DELETE_SUBSCRIPTION_CODES.has(code) || !FCM_TOKEN_INVALID_CODES.has(code)) {
-      if (code) {
-        logger.warn(`${logContext} push delivery non-fatal error`, {
-          recipientUid,
-          errorCode: code,
-          tokenPrefix: fcmTokenPrefix(bucket.token),
-        });
-      }
-      continue;
-    }
-
-    if (now < graceDeadlineMs(userLastSyncedAt, bucket)) {
-      skippedGraceCount += bucket.refs.length;
-      logger.warn(`${logContext} skipped invalid-token cleanup (grace period)`, {
-        recipientUid,
-        errorCode: code,
-        tokenPrefix: fcmTokenPrefix(bucket.token),
-      });
-      continue;
-    }
-
-    for (let j = 0; j < bucket.refs.length; j++) {
-      const ref = bucket.refs[j]!;
-      const prev = bucket.invalidCounts[j] ?? 0;
-      const next = prev + 1;
-      if (next >= PUSH_INVALID_FAILURES_BEFORE_DELETE) {
-        toDelete.push(ref);
-        logger.warn(`${logContext} removing stale push subscription`, {
-          recipientUid,
-          errorCode: code,
-          tokenPrefix: fcmTokenPrefix(bucket.token),
-          invalidDeliveryCount: next,
-        });
-      } else {
-        toUpdate.push({
-          ref,
-          data: {
-            invalidDeliveryCount: next,
-            lastInvalidAt: FieldValue.serverTimestamp(),
-            lastInvalidCode: code,
-          },
-        });
-        logger.warn(`${logContext} invalid token delivery (subscription kept)`, {
-          recipientUid,
-          errorCode: code,
-          tokenPrefix: fcmTokenPrefix(bucket.token),
-          invalidDeliveryCount: next,
-        });
-      }
-    }
-  }
-
-  if (toUpdate.length > 0 || toDelete.length > 0) {
-    let batch = db.batch();
-    let n = 0;
-    const commitIfNeeded = async () => {
-      if (n > 0) {
-        await batch.commit();
-        batch = db.batch();
-        n = 0;
-      }
-    };
-    for (const { ref, data } of toUpdate) {
-      batch.set(ref, data, { merge: true });
-      n++;
-      if (n >= 450) await commitIfNeeded();
-    }
-    for (const ref of toDelete) {
-      batch.delete(ref);
-      n++;
-      if (n >= 450) await commitIfNeeded();
-    }
-    await commitIfNeeded();
-  }
-
-  if (toDelete.length > 0) {
-    logger.warn(`${logContext} removed stale push subscriptions`, {
+    const gone = FCM_TOKEN_INVALID_CODES.has(code);
+    if (gone) invalid.push(target.ref);
+    logger.warn(`${logContext} ${gone ? "removing invalid push subscription" : "push delivery non-fatal error"}`, {
       recipientUid,
-      removedCount: toDelete.length,
-      skippedGraceCount,
+      errorCode: code,
+      tokenPrefix: `${target.token.slice(0, 8)}…`,
     });
-  }
+  });
 
-  return { removedCount: toDelete.length, skippedGraceCount };
+  if (invalid.length === 0) return 0;
+  try {
+    const batch = db.batch();
+    for (const ref of invalid) batch.delete(ref);
+    await batch.commit();
+    await syncParentPushSummary(db, recipientUid, { pushTokenCount: targets.length - invalid.length });
+  } catch (e) {
+    logger.warn(`${logContext} invalid subscription cleanup failed`, { recipientUid, e });
+  }
+  return invalid.length;
 }
 
 /**
- * sync 시 현재 토큰은 유지하고, 오래되었거나 개수 초과인 구독만 정리합니다.
+ * 비밀번호를 문자로 다시 정했거나 학원이 초기화한 계정 — 모든 기기의 등록을 지운다(로그인을 끊는 것과 같게).
+ * `pushNotificationsEnabled`는 두어 다시 로그인하면 저절로 새로 등록된다. 실패해도 비밀번호 변경은 성공이다.
  */
-export async function pruneStalePushSubscriptions(
-  userRef: FirebaseFirestore.DocumentReference,
-  keepSubId: string,
-): Promise<number> {
-  const subs = await userRef.collection("pushSubscriptions").get();
-  const now = Date.now();
-  const candidates: { ref: DocumentReference; updatedAtMillis: number; id: string }[] = [];
-
-  for (const d of subs.docs) {
-    if (d.id === keepSubId) continue;
-    const ts = d.get("updatedAt") as Timestamp | undefined;
-    candidates.push({
-      ref: d.ref,
-      id: d.id,
-      updatedAtMillis: ts?.toMillis() ?? 0,
-    });
+export async function removeAllPushSubscriptions(db: admin.firestore.Firestore, uid: string): Promise<void> {
+  try {
+    const subs = await db.collection(`users/${uid}/pushSubscriptions`).get();
+    const batch = db.batch();
+    for (const d of subs.docs) batch.delete(d.ref);
+    await batch.commit();
+    await syncParentPushSummary(db, uid, { pushTokenCount: 0 });
+  } catch (e) {
+    logger.warn("removeAllPushSubscriptions 실패(무시)", { uid, e });
   }
-
-  const toDelete = new Set<DocumentReference>();
-
-  for (const c of candidates) {
-    if (now - c.updatedAtMillis > PUSH_SUBSCRIPTION_MAX_AGE_MS) {
-      toDelete.add(c.ref);
-    }
-  }
-
-  const remaining = candidates.filter((c) => !toDelete.has(c.ref));
-  remaining.sort((a, b) => a.updatedAtMillis - b.updatedAtMillis);
-
-  const maxOthers = PUSH_MAX_SUBSCRIPTIONS_PER_USER - 1;
-  if (remaining.length > maxOthers) {
-    const excess = remaining.length - maxOthers;
-    for (let i = 0; i < excess; i++) {
-      toDelete.add(remaining[i]!.ref);
-    }
-  }
-
-  if (toDelete.size === 0) return 0;
-
-  let batch = userRef.firestore.batch();
-  let n = 0;
-  for (const ref of toDelete) {
-    batch.delete(ref);
-    n++;
-    if (n >= 450) {
-      await batch.commit();
-      batch = userRef.firestore.batch();
-      n = 0;
-    }
-  }
-  if (n > 0) await batch.commit();
-  return toDelete.size;
 }

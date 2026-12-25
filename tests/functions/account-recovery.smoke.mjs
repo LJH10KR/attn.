@@ -295,8 +295,16 @@ await assert.rejects(
   call("verifyPasswordResetTarget", { loginId: "findpv", phone: X, phoneProof: pvProof }), /번호 확인을 다시/, "증표 1회",
 );
 await assert.rejects(call("resetPasswordWithPhone", { ticket: v1.ticket, newPassword: "12345" }), /6자 이상/);
+// 3-F-1: 재설정하면 모든 기기의 푸시 등록을 지우고(잃어버린 휴대폰), 알림 설정은 그대로
+await db.doc(`users/${pv}`).set({ pushNotificationsEnabled: true }, { merge: true });
+for (const id of ["lost-phone", "pc"]) await db.doc(`users/${pv}/pushSubscriptions/${id}`).set({ token: `${id}:`.padEnd(140, "x") });
+await db.doc(`academies/${A1}/parents/${pv}`).update({ pushEnabled: true, pushTokenCount: 2 });
 const done = await call("resetPasswordWithPhone", { ticket: v1.ticket, newPassword: "newpw789" });
 assert.deepEqual(done, { status: "ok", role: "parent", loginId: "findpv" });
+assert.equal((await db.collection(`users/${pv}/pushSubscriptions`).get()).size, 0, "재설정 뒤 등록 0");
+assert.equal((await db.doc(`users/${pv}`).get()).get("pushNotificationsEnabled"), true, "알림 설정은 그대로");
+const pvSummary = await db.doc(`academies/${A1}/parents/${pv}`).get();
+assert.deepEqual([pvSummary.get("pushEnabled"), pvSummary.get("pushTokenCount")], [true, 0]);
 assert.deepEqual(await call("resetPasswordWithPhone", { ticket: v1.ticket, newPassword: "again999" }), { status: "expired" }, "표 1회");
 assert.deepEqual(await call("resetPasswordWithPhone", { ticket: "garbage", newPassword: "again999" }), { status: "expired" });
 

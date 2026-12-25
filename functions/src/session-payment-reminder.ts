@@ -1,12 +1,8 @@
 import * as admin from "firebase-admin";
-import { Timestamp } from "firebase-admin/firestore";
 import { onDocumentUpdated } from "firebase-functions/v2/firestore";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 import * as logger from "firebase-functions/logger";
-import {
-  applyMulticastDeliveryResults,
-  buildTokenBuckets,
-} from "./push-subscription-delivery";
+import { applyMulticastDeliveryResults, PUSH_WEBPUSH, readPushTargets } from "./push-subscription-delivery";
 import { resolveParentRecipients } from "./lib/parent-recipients";
 import { isBillableStudent } from "./lib/student-profile";
 import { extraSessionCount } from "./lib/attendance-rules";
@@ -58,14 +54,9 @@ async function sendSessionPaymentReminderToRecipient(
     return 0;
   }
 
-  const userData = userSnap.data();
-  const userLastSyncedAt =
-    (userData?.pushLastSyncServerAt as Timestamp | undefined) ??
-    (userData?.pushSubscriptionLastSyncedAt as Timestamp | undefined);
-
   const subsSnap = await parentUserRef.collection("pushSubscriptions").get();
-  const buckets = buildTokenBuckets(subsSnap);
-  const tokens = buckets.map((b) => b.token);
+  const targets = readPushTargets(subsSnap);
+  const tokens = targets.map((t) => t.token);
 
   if (tokens.length === 0) {
     logger.info("sessionPaymentReminder: no FCM tokens, skipping", {
@@ -124,7 +115,7 @@ async function sendSessionPaymentReminderToRecipient(
 
   const resp = await admin
     .messaging()
-    .sendEachForMulticast({ tokens, data: dataPayload });
+    .sendEachForMulticast({ tokens, data: dataPayload, webpush: PUSH_WEBPUSH });
 
   if (resp.failureCount > 0) {
     logger.warn("sessionPaymentReminder: FCM partial failure", {
@@ -138,8 +129,7 @@ async function sendSessionPaymentReminderToRecipient(
   await applyMulticastDeliveryResults({
     db,
     recipientUid,
-    userLastSyncedAt,
-    buckets,
+    targets,
     responses: resp.responses,
     logContext: "sendSessionPaymentReminder",
   });

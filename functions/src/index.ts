@@ -39,7 +39,6 @@ export {
   syncParentPushSubscription,
   listAttendanceNotifications,
 } from "./push";
-export { retryAttendancePushDelivery } from "./attendance-push-delivery";
 export {
   recordStudentAbsences,
   deleteStudentAttendanceRecord,
