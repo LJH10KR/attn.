@@ -352,5 +352,59 @@ await reconcileUserActivationMirror(fnsDb, mom.uid, "trigger", { precomputed: st
 assert.equal((await adminAuth().getUser(mom.uid)).customClaims.membershipStatus, "active");
 assert.equal((await mirror(mom.uid)).parent.primaryStatus, "active");
 
+// ---------- 계정 조회가 잠깐 실패해도 사용자 데이터를 지우지 않음(3-F-1 검토 2) ----------
+const { releaseAuthIfUnused } = requireFns("./lib/lib/admin-user-cleanup.js");
+const fnsAuth = fnsAdmin.auth();
+const realGetUser = fnsAuth.getUser.bind(fnsAuth);
+/** 함수 쪽 Auth 조회만 `code`로 실패하게 */
+async function withLookupError(code, run) {
+  fnsAuth.getUser = async () => {
+    throw Object.assign(new Error(code), { code });
+  };
+  try {
+    return await run();
+  } finally {
+    fnsAuth.getUser = realGetUser;
+  }
+}
+async function seedUserData(uid) {
+  await db.doc(`users/${uid}`).set({ pushNotificationsEnabled: true }, { merge: true });
+  await db.doc(`users/${uid}/pushSubscriptions/s1`).set({ token: "t".repeat(140) });
+  await db.doc(`legalConsents/${uid}`).set({ terms: "x" });
+}
+const userData = async (uid) => [
+  (await db.doc(`users/${uid}`).get()).get("pushNotificationsEnabled") ?? null,
+  (await db.collection(`users/${uid}/pushSubscriptions`).get()).size,
+  (await db.doc(`legalConsents/${uid}`).get()).exists,
+];
+const KEPT = [true, 1, true];
+const PURGED = [null, 0, false];
+
+// 앱을 켤 때 도는 맞춤 — 일시 오류면 그대로(응답도 정상)
+await seedUserData(mom.uid);
+for (const code of ["auth/internal-error", "app/network-error"]) {
+  const slices = await withLookupError(code, () => reconcileUserActivationMirror(fnsDb, mom.uid, "reconcile"));
+  assert.equal(slices.parent.primaryStatus, "active", code);
+  assert.deepEqual(await userData(mom.uid), KEPT, code);
+}
+// 학원의 계정 삭제 — 관리자 확인을 못 하면 던지고 아무것도 안 지움
+const unused = await adminAuth().createUser({ email: "unused13@t.dev", password: "pass1234" });
+await seedUserData(unused.uid);
+await assert.rejects(
+  withLookupError("auth/internal-error", () => releaseAuthIfUnused(fnsDb, unused.uid, "smoke")),
+  /auth\/internal-error/,
+);
+assert.deepEqual(await userData(unused.uid), KEPT);
+assert.equal((await adminAuth().getUser(unused.uid)).uid, unused.uid, "Auth도 그대로");
+// 정말 없는 계정은 지금처럼 정리
+for (const [uid, run] of [
+  ["gone13mirror", (u) => reconcileUserActivationMirror(fnsDb, u, "reconcile")],
+  ["gone13release", (u) => releaseAuthIfUnused(fnsDb, u, "smoke")],
+]) {
+  await seedUserData(uid);
+  await run(uid);
+  assert.deepEqual(await userData(uid), PURGED, uid);
+}
+
 console.log("SMOKE OK parent-auto-link");
 process.exit(0);

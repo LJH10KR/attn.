@@ -12,13 +12,15 @@ import { purgeUserFirestoreData } from "./firestore-cleanup";
  * — 지금까지는 학원 삭제·직원 계정 삭제가 무조건 지웠다.
  */
 
+/** 계정이 없으면 관리자가 아님. 그 밖의 조회 오류는 던짐 — "관리자 아님"으로 보고 삭제로 넘어가지 않게 */
 export async function authUserHasAdminClaim(uid: string): Promise<boolean> {
   try {
     const u = await admin.auth().getUser(uid);
     const c = u.customClaims as Record<string, unknown> | undefined;
     return Boolean(c && c.admin === true);
-  } catch {
-    return false;
+  } catch (e) {
+    if ((e as { code?: string }).code === "auth/user-not-found") return false;
+    throw e;
   }
 }
 

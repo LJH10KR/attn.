@@ -835,6 +835,86 @@ const scenarios = [
     }
   }],
 
+  ["옛 앱이 만든 구독(기록 없음) → 다른 계정이 로그인하면 끊음", async (p) => {
+    await registered(p);
+    await p.run(() => localStorage.removeItem("attn_push"));
+    const other = await launch(p, () => { localStorage.setItem("h_uid", "B"); window.__auth.currentUser = { uid: "B" }; });
+    assert.deepEqual([other.delivers, other.sub], [0, null], "B가 보는 기기에 A의 알림");
+  }],
+  ["옛 앱이 만든 구독(기록 없음) → 직원 화면(학부모 화면 아님)에서도 끊음", async (p) => {
+    await registered(p);
+    const r = await p.run(async () => {
+      localStorage.removeItem("attn_push");
+      window.__login("staff");
+      await h.idle();
+      return { sub: await h.sub(), delivers: window.__delivers("A") };
+    });
+    assert.deepEqual(r, { sub: null, delivers: 0 });
+  }],
+  ["옛 앱이 만든 구독(기록 없음) → 같은 계정이면 끊고 새로 등록", async (p) => {
+    await registered(p);
+    await p.run(() => localStorage.removeItem("attn_push"));
+    const r = await launch(p);
+    assert.deepEqual([r.counts, r.delivers, r.record?.uid], [[1, 1], 1, "A"]);
+  }],
+  ["토큰이 죽어 서버가 문서를 지움 → 새 토큰으로 다시 옴", async (p) => {
+    await registered(p);
+    const r = await launch(p, () => {
+      const dead = JSON.parse(localStorage.getItem("attn_push")).token;
+      localStorage.setItem("h_dead", JSON.stringify([dead]));
+      window.__setServer({ on: { A: true }, subs: {} });
+    });
+    assert.deepEqual([r.counts, r.delivers], [[2, 1], 1]);
+  }],
+  ["휴대폰이 구독을 끊음 → 새로 등록하고 앞 문서는 없앰", async (p) => {
+    await registered(p);
+    const r = await launch(p, () => localStorage.setItem("h_subs", "{}"));
+    assert.deepEqual([r.delivers, await p.run(() => window.__docs("A").length)], [1, 1]);
+  }],
+  ["A의 등록이 멈춘 사이 B가 로그인 → A의 등록이 B로 나가지 않음", async (p) => {
+    const r = await p.run(async () => {
+      window.__login("A");
+      await h.idle();
+      window.__hang.fcm = true;
+      const job = h.wp.registerParentPush("A").catch(() => "error");
+      await h.sleep(200);
+      window.__login("B");
+      await h.sleep(50);
+      window.__release();
+      await job;
+      await h.idle();
+      await h.sleep(300);
+      return { on: window.__count.on, docsB: window.__docs("B").length, docsA: window.__docs("A").length, sub: await h.sub(), record: h.record() };
+    });
+    assert.deepEqual(r, { on: 0, docsB: 0, docsA: 0, sub: null, record: null });
+  }],
+  ["등록이 도는 중에 다른 창에서 끔 → 켜지지 않음", async (p) => {
+    const r = await p.run(async () => {
+      window.__login("A");
+      await h.idle();
+      window.__hang.fcm = true;
+      const job = h.wp.registerParentPush("A").catch(() => "error");
+      await h.sleep(200);
+      localStorage.setItem("attn_push_stop", "7");
+      localStorage.setItem("attn_push", JSON.stringify({ uid: "A", off: true }));
+      window.__release();
+      await job;
+      await h.sleep(300);
+      return { on: window.__count.on, sub: await h.sub(), record: h.record() };
+    });
+    assert.deepEqual(r, { on: 0, sub: null, record: { uid: "A", off: true } });
+  }],
+  ["다른 계정으로 로그인해 등록 → 앞 계정 앞으로 보내면 안 옴, 새 계정은 옴", async (p) => {
+    await registered(p);
+    const r = await p.run(async () => {
+      window.__login("B");
+      await h.idle();
+      await h.wp.registerParentPush("B");
+      return { A: window.__delivers("A"), B: window.__delivers("B"), record: h.record().uid };
+    });
+    assert.deepEqual(r, { A: 0, B: 1, record: "B" });
+  }],
+
   ["지원하지 않는 브라우저 → 아무 오류 없이 끝나고 로그아웃은 됨", async (p) => {
     const r = await p.run(async () => {
       window.__login("A");
