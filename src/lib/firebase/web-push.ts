@@ -92,7 +92,7 @@ function within<T>(job: Promise<T>, ms: number, onTimeout?: () => void): Promise
 
 class Abandoned extends Error {}
 
-type Job = { uid: string; stale: () => boolean; live: () => void };
+type Job = { uid: string; expired: () => boolean; stale: () => boolean; live: () => void };
 
 /**
  * 한 번에 하나(`attn-push` 잠금), 30초 상한. 요청한 뒤 끄기·로그아웃·계정 변경이 있었거나
@@ -103,6 +103,7 @@ async function runJob(uid: string, run: (job: Job) => Promise<void>): Promise<bo
   let expired = false;
   const job: Job = {
     uid,
+    expired: () => expired,
     stale: () =>
       expired || loggingOut || stopNumber() !== stop || getFirebaseAuth().currentUser?.uid !== uid,
     live: () => {
@@ -159,13 +160,18 @@ async function register(job: Job, fresh: boolean): Promise<void> {
     });
     const { data } = await sync({ enabled: true, fcmToken: token, previousToken: mine?.token });
     job.live();
+    /* 문서 이름을 모르면 다음에 확인할 수 없으므로 "켜짐"으로 남기지 않는다(함수가 옛 판일 때) */
+    if (!data.docId) throw new Error("no-doc-id");
     writeRecord({ uid: job.uid, token, endpoint, docId: data.docId, at: Date.now() });
   } catch (e) {
-    /* 늦게 끝난 등록: 자기가 만든 구독만 해지(그 사이 새 기록이 쓰는 것은 그대로) */
+    /*
+     * 늦게 끝난 등록: 자기가 만든 구독만 해지(그 사이 새 기록이 쓰는 것은 그대로).
+     * 시간을 넘긴 작업은 해지하지 않는다 — 잠금이 이미 풀려 지금 구독이 다음 등록의 것일 수 있다(남은 구독은 다음 확인이 끊음).
+     */
     if (job.stale()) {
       const now = await reg.pushManager.getSubscription();
       const used = readRecord();
-      if (now && now.endpoint !== kept && (!used || used.off || used.endpoint !== now.endpoint)) {
+      if (now && !job.expired() && now.endpoint !== kept && (!used || used.off || used.endpoint !== now.endpoint)) {
         await now.unsubscribe();
       }
       throw new Abandoned();
@@ -189,9 +195,10 @@ async function cutForeign(job: Job): Promise<void> {
   }
 }
 
-async function accountPushOn(uid: string): Promise<boolean> {
+/** 계정의 알림 설정. 켠 적이 없거나 계정이 지워졌으면 undefined */
+async function accountPush(uid: string): Promise<boolean | undefined> {
   const snap = await getDocFromServer(doc(getFirebaseDb(), "users", uid));
-  return snap.data()?.pushNotificationsEnabled === true;
+  return snap.data()?.pushNotificationsEnabled;
 }
 
 async function check(job: Job): Promise<void> {
@@ -200,19 +207,19 @@ async function check(job: Job): Promise<void> {
   const mine = record && record.uid === job.uid ? record : null;
   if (mine?.off || Notification.permission !== "granted") return;
   if (!mine) {
-    if (await accountPushOn(job.uid)) await register(job, true);
+    if (await accountPush(job.uid)) await register(job, true);
     return;
   }
   const same = (await deviceSubscription())?.endpoint === mine.endpoint;
   if (same) {
-    if (!mine.docId) throw new Error("no-doc-id");
     const snap = await getDocFromServer(doc(getFirebaseDb(), "users", job.uid, "pushSubscriptions", mine.docId));
     if (snap.exists()) {
       if (Date.now() - mine.at >= WEEK_MS) await register(job, false);
       return;
     }
   }
-  if (await accountPushOn(job.uid)) {
+  /* 이 기기에서 켰으면 이 기기에서 끄거나 로그아웃할 때까지 계속 — 다른 기기에서 꺼 계정 설정이 꺼졌어도. 지워진 계정만 그만둠 */
+  if ((await accountPush(job.uid)) !== undefined) {
     /* 문서가 사라졌으면 구독부터 새로(서버가 지운 토큰을 다시 올리지 않게) */
     await register(job, same);
   } else {

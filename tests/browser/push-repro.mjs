@@ -127,16 +127,17 @@ function fakes() {
   Notification.requestPermission = async () => window.__perm;
   if (new URLSearchParams(location.search).get("unsupported")) delete window.PushManager;
 
-  /* 멈춤: hang.fcm(FCM 응답)·hang.on(등록 함수)·hang.off(끄기 함수) */
+  /* 멈춤: hang.fcm(FCM 응답)·hang.on(등록 함수)·hang.off(끄기 함수). `__release("fcm")`처럼 종류를 주면 그것만 풂 */
   const hang = {};
   let held = [];
   window.__hang = hang;
-  window.__release = () => {
-    held.forEach((r) => r());
-    held = [];
-    Object.keys(hang).forEach((k) => delete hang[k]);
+  window.__release = (kind) => {
+    const mine = (k) => !kind || k === kind;
+    held.filter(([k]) => mine(k)).forEach(([, r]) => r());
+    held = held.filter(([k]) => !mine(k));
+    Object.keys(hang).filter(mine).forEach((k) => delete hang[k]);
   };
-  const stuck = (kind) => (hang[kind] ? new Promise((r) => held.push(r)) : null);
+  const stuck = (kind) => (hang[kind] ? new Promise((r) => held.push([kind, r])) : null);
 
   const count = { reads: 0, on: 0, off: 0 };
   const calls = [];
@@ -177,7 +178,7 @@ function fakes() {
     if (window.__offline) throw new Error("unavailable");
     const [, uid, , docId] = p.split("/");
     const s = server();
-    const data = docId ? s.subs[uid]?.[docId] && { token: s.subs[uid][docId] } : { pushNotificationsEnabled: s.on[uid] === true };
+    const data = docId ? s.subs[uid]?.[docId] && { token: s.subs[uid][docId] } : { pushNotificationsEnabled: s.on[uid] };
     return { exists: () => !!data, data: () => data || undefined };
   };
 
@@ -280,7 +281,7 @@ function fakes() {
       }
       save(s);
       await stuck(d.enabled ? "on" : "off");
-      return json({ result: { ok: true, docId: "d-" + d.fcmToken } });
+      return json({ result: window.__oldServer ? { ok: true } : { ok: true, docId: "d-" + d.fcmToken } });
     }
     return realFetch(input, init);
   };
@@ -580,9 +581,15 @@ const scenarios = [
     measured.push(`문서가 없을 때: 읽기 ${r.counts[0]} · 함수 ${r.counts[1]}`);
   }],
 
-  ["문서가 없고 계정 설정이 꺼짐 → 읽기 2·함수 0, 구독을 끊음", async (p) => {
+  ["이 기기의 문서가 사라졌고 다른 기기에서 꺼 계정 설정도 꺼짐 → 직접 끄지 않았으므로 다시 등록", async (p) => {
     await registered(p);
     const r = await launch(p, () => window.__setServer({ on: { A: false }, subs: {} }));
+    assert.deepEqual([r.counts, r.delivers, await p.run(() => window.__server().on.A)], [[2, 1], 1, true]);
+  }],
+
+  ["문서가 없고 지워진 계정(알림 설정 없음) → 읽기 2·함수 0, 구독을 끊음", async (p) => {
+    await registered(p);
+    const r = await launch(p, () => window.__setServer({ on: {}, subs: {} }));
     assert.deepEqual([r.counts, r.sub, r.record], [[2, 0], null, null]);
   }],
 
@@ -913,6 +920,39 @@ const scenarios = [
       return { A: window.__delivers("A"), B: window.__delivers("B"), record: h.record().uid };
     });
     assert.deepEqual(r, { A: 0, B: 1, record: "B" });
+  }],
+
+  ["시간을 넘긴 등록의 답이 다음 등록 도중에 옴 → 새 구독을 끊지 않음", async (p) => {
+    const r = await p.run(async () => {
+      window.__setServer({ on: { A: true }, subs: {} });
+      window.__login("A");
+      h.wp.watchParentPush();
+      window.__hang.fcm = true;
+      await h.idle(); // 첫 등록이 시간 상한을 넘겨 잠금이 풀릴 때까지
+      delete window.__hang.fcm;
+      window.__hang.on = true;
+      document.dispatchEvent(new Event("visibilitychange")); // 앱으로 돌아옴 → 두 번째 등록
+      while (!window.__count.on) await h.sleep(20);
+      window.__release("fcm"); // 첫 등록의 답이 이제 옴
+      await h.sleep(300);
+      window.__release();
+      await h.idle();
+      return { state: h.wp.parentPushDeviceState("A"), delivers: window.__delivers("A") };
+    });
+    assert.deepEqual(r, { state: "on", delivers: 1 });
+  }],
+  ["등록 함수의 답에 문서 이름이 없음(함수가 옛 판) → 켜짐으로 남기지 않고, 함수가 바뀌면 다음에 켤 때 등록", async (p) => {
+    const old = await p.run(async () => {
+      window.__oldServer = true;
+      window.__setServer({ on: { A: true }, subs: {} });
+      window.__login("A");
+      h.wp.watchParentPush();
+      await h.idle();
+      return { state: h.wp.parentPushDeviceState("A"), record: h.record(), on: window.__count.on };
+    });
+    assert.deepEqual(old, { state: "off", record: null, on: 1 });
+    const r = await launch(p);
+    assert.deepEqual([r.delivers, r.record?.uid], [1, "A"]);
   }],
 
   ["지원하지 않는 브라우저 → 아무 오류 없이 끝나고 로그아웃은 됨", async (p) => {
