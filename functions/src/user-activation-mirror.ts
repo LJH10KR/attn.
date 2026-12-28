@@ -140,12 +140,15 @@ export async function computeParentActivationForUid(
   };
 }
 
+/** `auth/user-not-found`일 때만 "없음" — 잠깐의 조회 실패에 사용자 데이터를 지우지 않고, 앱 켜기도 실패시키지 않는다 */
 async function authUserExists(authUid: string): Promise<boolean> {
   try {
     await admin.auth().getUser(authUid);
     return true;
-  } catch {
-    return false;
+  } catch (e) {
+    if ((e as { code?: string }).code === "auth/user-not-found") return false;
+    logger.warn("authUserExists: 계정 조회 실패 — 있는 것으로 보고 계속", { authUid, e });
+    return true;
   }
 }
 

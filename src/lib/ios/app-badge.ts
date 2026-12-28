@@ -62,16 +62,3 @@ export function setAppIconBadgeCount(count: number, options?: AppBadgeSyncOption
 
   syncBadgeCountToServiceWorker(n, options?.badgeUserId);
 }
-
-/** FCM data `appBadgeCount` — 포그라운드 푸시 수신 시 */
-export function setAppIconBadgeFromPushData(
-  data: Record<string, string | undefined> | undefined,
-): void {
-  if (!data) return;
-  const raw = data.appBadgeCount;
-  if (raw === undefined || raw === "") return;
-  const parsed = parseInt(String(raw), 10);
-  if (Number.isNaN(parsed) || parsed < 0) return;
-  const uid = typeof data.recipientUid === "string" ? data.recipientUid : undefined;
-  setAppIconBadgeCount(parsed, { badgeUserId: uid });
-}

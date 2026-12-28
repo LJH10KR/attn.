@@ -16,6 +16,7 @@ import { EmailVerificationCodeModal } from "@/components/auth/email-verification
 import { LoginPasswordField } from "@/components/auth/login-password-field";
 import { GoogleMark } from "@/components/auth/google-mark";
 import { resolveStaffLanding } from "@/lib/academy/staff-landing";
+import { performLogout } from "@/lib/auth/perform-logout";
 import { LegalLinks } from "@/components/legal/legal-links";
 import {
   LOGIN_ROLE_OPTIONS,
@@ -225,7 +226,7 @@ export function LoginForm({ fixedRole }: LoginFormProps = {}) {
     setError(null);
     setResetSent(false);
     try {
-      await signOut(getFirebaseAuth());
+      await performLogout();
     } catch (err) {
       const code = err instanceof FirebaseError ? err.code : "";
       setError(

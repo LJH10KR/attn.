@@ -2,8 +2,7 @@
 
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
-import { useParentPushLifecycleResync } from "@/lib/firebase/use-parent-push-lifecycle-resync";
-import { subscribeForegroundMessages } from "@/lib/firebase/web-push";
+import { subscribeForegroundMessages, watchParentPush } from "@/lib/firebase/web-push";
 import { useBodyScrollLock } from "@/lib/ui/use-body-scroll-lock";
 import {
   PaymentReminderModal,
@@ -43,7 +42,7 @@ function ParentForeground({ children }: { children: React.ReactNode }) {
   const [phoneNoticeRefresh, setPhoneNoticeRefresh] = useState(0);
 
   useBodyScrollLock(simpleOpen || noticePush !== null);
-  useParentPushLifecycleResync();
+  useEffect(() => watchParentPush(), []);
 
   const handleMessage = useCallback((body: string, data: Record<string, string>) => {
     if (data.type === "parent_phone_notice") {

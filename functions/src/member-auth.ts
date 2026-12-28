@@ -26,6 +26,7 @@ import { normalizePermissionList } from "./lib/permissions";
 import { parentStatusFromLinks, readLinkedStudentIdsInTx } from "./lib/parent-links";
 import { memberPasswordResetViolation, staffAccountChangeViolation } from "./lib/role-policy";
 import { assertNotKiosk } from "./lib/kiosk-auth";
+import { removeAllPushSubscriptions } from "./push-subscription-delivery";
 
 /** 로그인 실패 응답 — 없는 ID·다른 역할의 ID·비밀번호 없음·틀린 비밀번호 모두 같은 코드·문구(계정 존재 여부를 알 수 없게) */
 const LOGIN_FAILED_MSG = "로그인 ID 또는 비밀번호가 올바르지 않습니다.";
@@ -498,6 +499,7 @@ export const resetMemberPassword = onCall(async (request) => {
     membershipStatus: "pending_setup",
   });
   await admin.auth().revokeRefreshTokens(memberAuthUid);
+  await removeAllPushSubscriptions(db, memberAuthUid);
 
   const loginId = memberSnap.get("loginId");
   const attnId = memberSnap.get("attnId");

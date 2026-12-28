@@ -163,7 +163,14 @@ await assert.rejects(
 );
 await signOut(auth);
 await asOwner();
+// 3-F-1: 학원이 초기화하면 모든 기기의 푸시 등록을 지우고, 알림 설정은 그대로
+await db.doc(`users/${parentUid}`).set({ pushNotificationsEnabled: true }, { merge: true });
+await db.doc(`users/${parentUid}/pushSubscriptions/lost-phone`).set({ token: "lost-phone:".padEnd(140, "x") });
+await db.doc(`academies/${A}/parents/${parentUid}`).update({ pushEnabled: true, pushTokenCount: 1 });
 const parentReset = await call("resetMemberPassword", { academyId: A, memberAuthUid: parentUid, role: "parent" });
+assert.equal((await db.collection(`users/${parentUid}/pushSubscriptions`).get()).size, 0, "초기화 뒤 등록 0");
+assert.equal((await db.doc(`users/${parentUid}`).get()).get("pushNotificationsEnabled"), true, "알림 설정은 그대로");
+assert.equal((await db.doc(`academies/${A}/parents/${parentUid}`).get()).get("pushTokenCount"), 0);
 await signOut(auth);
 await assert.rejects(call("signInParent", { loginId: "parent4", password: "parentpw1" }), WRONG);
 const parentLogin = await call("signInParent", { loginId: "parent4", password: parentReset.tempPassword });

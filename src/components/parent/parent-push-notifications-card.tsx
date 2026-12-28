@@ -1,19 +1,17 @@
 "use client";
 
-import { doc, onSnapshot } from "firebase/firestore";
 import { useCallback, useEffect, useId, useState } from "react";
-import { getFirebaseAuth, getFirebaseDb } from "@/lib/firebase/client-app";
+import { getFirebaseAuth } from "@/lib/firebase/client-app";
 import {
   isFirebaseEmulatorEnabled,
   isWebPushConfigured,
 } from "@/lib/firebase/config";
 import {
-  callSyncParentPushSubscription,
-  clearLastSyncedFcmTokenStorage,
-  FCM_LAST_SYNCED_TOKEN_STORAGE_KEY,
-  fetchFcmToken,
-  prepareWebPushMessaging,
-  removeFcmTokenLocal,
+  PARENT_PUSH_CHANGE_EVENT,
+  parentPushDeviceState,
+  registerParentPush,
+  stopParentPush,
+  type ParentPushDeviceState,
 } from "@/lib/firebase/web-push";
 import { ProcessStatusModal } from "@/components/ui/process-status-modal";
 
@@ -28,31 +26,32 @@ export function ParentPushNotificationsCard({
   const panelId = useId();
   const [open, setOpen] = useState(!defaultCollapsed);
   const [uid, setUid] = useState<string | null>(null);
-  const [remoteEnabled, setRemoteEnabled] = useState<boolean | null>(null);
+  const [device, setDevice] = useState<ParentPushDeviceState | null>(null);
   const [busy, setBusy] = useState(false);
   const [busyAction, setBusyAction] = useState<"on" | "off" | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     const auth = getFirebaseAuth();
-    return auth.onAuthStateChanged((u) => {
-      setUid(u?.uid ?? null);
-      if (!u) setRemoteEnabled(null);
-    });
+    return auth.onAuthStateChanged((u) => setUid(u?.uid ?? null));
   }, []);
 
+  /* 이 기기의 상태 — 기록이 바뀌거나(같은 창·다른 창) 화면으로 돌아오면(권한 변경) 다시 읽음 */
   useEffect(() => {
-    if (!uid) return;
-    const db = getFirebaseDb();
-    const unsub = onSnapshot(
-      doc(db, "users", uid),
-      (snap) => {
-        const v = snap.data()?.pushNotificationsEnabled;
-        setRemoteEnabled(typeof v === "boolean" ? v : false);
-      },
-      () => setRemoteEnabled(false),
-    );
-    return () => unsub();
+    if (!uid) {
+      setDevice(null);
+      return;
+    }
+    const read = () => setDevice(parentPushDeviceState(uid));
+    read();
+    window.addEventListener(PARENT_PUSH_CHANGE_EVENT, read);
+    window.addEventListener("storage", read);
+    document.addEventListener("visibilitychange", read);
+    return () => {
+      window.removeEventListener(PARENT_PUSH_CHANGE_EVENT, read);
+      window.removeEventListener("storage", read);
+      document.removeEventListener("visibilitychange", read);
+    };
   }, [uid]);
 
   const onToggle = useCallback(
@@ -71,48 +70,23 @@ export function ParentPushNotificationsCard({
       setBusyAction(wantOn ? "on" : "off");
       try {
         if (!wantOn) {
-          await removeFcmTokenLocal();
-          await callSyncParentPushSubscription(false);
-          clearLastSyncedFcmTokenStorage();
+          await stopParentPush({ logout: false });
           return;
         }
-        if (
-          typeof Notification !== "undefined" &&
-          Notification.permission === "denied"
-        ) {
+        /* iOS는 사용자 동작 안에서만 권한을 물을 수 있어, 어떤 await보다 먼저 */
+        if ((await Notification.requestPermission()) !== "granted") {
           setError(
-            "브라우저에서 알림이 차단되어 있습니다. 설정에서 허용해 주세요.",
+            Notification.permission === "denied"
+              ? "브라우저에서 알림이 차단되어 있습니다. 설정에서 허용해 주세요."
+              : "알림 권한이 필요합니다. 허용 후 다시 시도해 주세요.",
           );
           return;
         }
-        if (
-          typeof Notification !== "undefined" &&
-          Notification.permission === "default"
-        ) {
-          const p = await Notification.requestPermission();
-          if (p !== "granted") {
-            setError("알림 권한이 필요합니다. 허용 후 다시 시도해 주세요.");
-            return;
-          }
-        }
-        const { token, error: tokenErr } = await fetchFcmToken();
-        if (!token) {
-          setError(tokenErr ?? "푸시 등록에 실패했습니다.");
-          return;
-        }
-        await callSyncParentPushSubscription(true, token, {
-          clientAtMillis: Date.now(),
-          syncMode: "normal",
-        });
-        try {
-          sessionStorage.setItem(FCM_LAST_SYNCED_TOKEN_STORAGE_KEY, token);
-        } catch {
-          /* ignore */
-        }
-        setError(null);
+        await registerParentPush(uid);
       } catch {
-        setError("설정 저장에 실패했습니다. 잠시 후 다시 시도해 주세요.");
+        setError("알림을 켜지 못했습니다. 잠시 후 다시 시도해 주세요.");
       } finally {
+        setDevice(parentPushDeviceState(uid));
         setBusy(false);
         setBusyAction(null);
       }
@@ -120,18 +94,20 @@ export function ParentPushNotificationsCard({
     [uid],
   );
 
-  const canAttempt = uid && !isFirebaseEmulatorEnabled() && isWebPushConfigured();
-  const prep = remoteEnabled === null;
-
-  useEffect(() => {
-    void prepareWebPushMessaging();
-  }, []);
+  const enabled = device === "on";
+  const canAttempt =
+    uid && device !== "unsupported" && !isFirebaseEmulatorEnabled() && isWebPushConfigured();
+  const prep = device === null;
 
   const statusLine = prep
     ? "상태를 불러오는 중…"
-    : remoteEnabled
-      ? "브라우저 알림 받기 켜짐"
-      : "브라우저 알림 받기 꺼짐";
+    : device === "unsupported"
+      ? "이 브라우저는 알림을 지원하지 않음"
+      : device === "blocked"
+        ? "브라우저에서 알림이 차단됨"
+        : enabled
+          ? "이 기기에서 알림 받기 켜짐"
+          : "이 기기에서 알림 받기 꺼짐";
 
   return (
     <>
@@ -185,22 +161,20 @@ export function ParentPushNotificationsCard({
             </p>
           ) : null}
           <div className="mt-4 flex items-center justify-between gap-3">
-            <span className="text-sm text-neutral-800 dark:text-neutral-200">
-              {prep ? "불러오는 중…" : remoteEnabled ? "알림 받기 켜짐" : "알림 받기 꺼짐"}
-            </span>
+            <span className="text-sm text-neutral-800 dark:text-neutral-200">{statusLine}</span>
             <button
               type="button"
               role="switch"
-              aria-checked={Boolean(remoteEnabled)}
+              aria-checked={enabled}
               disabled={busy || prep || !canAttempt}
-              onClick={() => void onToggle(!remoteEnabled)}
+              onClick={() => void onToggle(!enabled)}
               className={`relative h-9 w-[3.25rem] shrink-0 rounded-full transition-colors disabled:opacity-50 ${
-                remoteEnabled ? "bg-emerald-600" : "bg-neutral-300 dark:bg-neutral-600"
+                enabled ? "bg-emerald-600" : "bg-neutral-300 dark:bg-neutral-600"
               }`}
             >
               <span
                 className={`absolute top-1 left-1 h-7 w-7 rounded-full bg-white shadow transition-transform ${
-                  remoteEnabled ? "translate-x-4" : "translate-x-0"
+                  enabled ? "translate-x-4" : "translate-x-0"
                 }`}
               />
             </button>

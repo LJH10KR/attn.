@@ -2,7 +2,7 @@ import * as admin from "firebase-admin";
 import { onDocumentCreated } from "firebase-functions/v2/firestore";
 import * as logger from "firebase-functions/logger";
 import { resolveParentRecipients } from "./lib/parent-recipients";
-import { applyMulticastDeliveryResults, buildTokenBuckets } from "./push-subscription-delivery";
+import { applyMulticastDeliveryResults, PUSH_WEBPUSH, readPushTargets } from "./push-subscription-delivery";
 
 const REGION = "asia-northeast3";
 
@@ -50,17 +50,12 @@ export const sendPaymentCompletedPush = onDocumentCreated(
         }
 
         const subsSnap = await userRef.collection("pushSubscriptions").get();
-        const buckets = buildTokenBuckets(subsSnap);
-        const tokens = buckets.map((b) => b.token);
+        const targets = readPushTargets(subsSnap);
+        const tokens = targets.map((t) => t.token);
         if (tokens.length === 0) {
           logger.info("sendPaymentCompletedPush: no FCM tokens, skipping", { recipientUid });
           return;
         }
-
-        const userData = userSnap.data();
-        const userLastSyncedAt =
-          (userData?.pushLastSyncServerAt as admin.firestore.Timestamp | undefined) ??
-          (userData?.pushSubscriptionLastSyncedAt as admin.firestore.Timestamp | undefined);
 
         const dataPayload: Record<string, string> = {
           title: "attn.",
@@ -73,7 +68,7 @@ export const sendPaymentCompletedPush = onDocumentCreated(
         };
         if (amount != null) dataPayload.amount = String(amount);
 
-        const resp = await admin.messaging().sendEachForMulticast({ tokens, data: dataPayload });
+        const resp = await admin.messaging().sendEachForMulticast({ tokens, data: dataPayload, webpush: PUSH_WEBPUSH });
 
         if (resp.failureCount > 0) {
           logger.warn("sendPaymentCompletedPush: FCM partial failure", {
@@ -86,8 +81,7 @@ export const sendPaymentCompletedPush = onDocumentCreated(
         await applyMulticastDeliveryResults({
           db,
           recipientUid,
-          userLastSyncedAt,
-          buckets,
+          targets,
           responses: resp.responses,
           logContext: "sendPaymentCompletedPush",
         });

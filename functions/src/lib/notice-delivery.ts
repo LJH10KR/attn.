@@ -1,7 +1,6 @@
 import * as admin from "firebase-admin";
 import { FieldValue } from "firebase-admin/firestore";
 import * as logger from "firebase-functions/logger";
-import { countUserDashboardBellItems } from "../app-badge-count";
 import {
   loadAudienceSources,
   noticeBellRef,
@@ -89,13 +88,11 @@ export async function deliverToAccount(
     return text;
   });
   if (body === null) return false;
-  const badge = await countUserDashboardBellItems(db, uid).catch(() => null);
   await push(db, uid, {
     body,
     type: "notice",
     url: noticeHref(academyId, job.noticeId),
     academyId,
-    ...(badge === null ? {} : { appBadgeCount: String(badge) }),
   });
   return true;
 }

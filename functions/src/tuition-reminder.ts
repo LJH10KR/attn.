@@ -1,11 +1,8 @@
 import * as admin from "firebase-admin";
-import { FieldValue, Timestamp } from "firebase-admin/firestore";
+import { FieldValue } from "firebase-admin/firestore";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 import * as logger from "firebase-functions/logger";
-import {
-  applyMulticastDeliveryResults,
-  type PushTokenBucket,
-} from "./push-subscription-delivery";
+import { applyMulticastDeliveryResults, PUSH_WEBPUSH, readPushTargets } from "./push-subscription-delivery";
 import { buildInvoiceSummary } from "./tuition-invoices";
 import { resolveParentRecipients } from "./lib/parent-recipients";
 import { isBillableStudent } from "./lib/student-profile";
@@ -59,45 +56,6 @@ export function getNextDueDateMs(
   ).getTime();
 }
 
-function buildTokenBuckets(
-  subsSnap: FirebaseFirestore.QuerySnapshot,
-): PushTokenBucket[] {
-  const buckets: PushTokenBucket[] = [];
-  const indexByToken = new Map<string, number>();
-
-  for (const d of subsSnap.docs) {
-    const t = d.get("token");
-    if (typeof t !== "string" || t.length <= 20) continue;
-
-    const updatedAt = d.get("updatedAt") as Timestamp | undefined;
-    const millis = updatedAt?.toMillis() ?? 0;
-    const invalidDeliveryCount =
-      typeof d.get("invalidDeliveryCount") === "number"
-        ? (d.get("invalidDeliveryCount") as number)
-        : 0;
-
-    const existing = indexByToken.get(t);
-    if (existing !== undefined) {
-      buckets[existing]!.refs.push(d.ref);
-      buckets[existing]!.invalidCounts.push(invalidDeliveryCount);
-      buckets[existing]!.updatedAtMillis = Math.max(
-        buckets[existing]!.updatedAtMillis,
-        millis,
-      );
-    } else {
-      indexByToken.set(t, buckets.length);
-      buckets.push({
-        token: t,
-        refs: [d.ref],
-        updatedAtMillis: millis,
-        invalidCounts: [invalidDeliveryCount],
-      });
-    }
-  }
-
-  return buckets;
-}
-
 /** 보호자 1명에게 발송 — 보낸 기기 수(성공) */
 async function sendReminderToRecipient(
   db: admin.firestore.Firestore,
@@ -137,14 +95,9 @@ async function sendReminderToRecipient(
     return 0;
   }
 
-  const userData = userSnap.data();
-  const userLastSyncedAt =
-    (userData?.pushLastSyncServerAt as Timestamp | undefined) ??
-    (userData?.pushSubscriptionLastSyncedAt as Timestamp | undefined);
-
   const subsSnap = await parentUserRef.collection("pushSubscriptions").get();
-  const buckets = buildTokenBuckets(subsSnap);
-  const tokens = buckets.map((b) => b.token);
+  const targets = readPushTargets(subsSnap);
+  const tokens = targets.map((t) => t.token);
 
   if (tokens.length === 0) {
     logger.info("tuitionReminder: no FCM tokens, skipping", {
@@ -182,7 +135,7 @@ async function sendReminderToRecipient(
 
   const resp = await admin
     .messaging()
-    .sendEachForMulticast({ tokens, data: dataPayload });
+    .sendEachForMulticast({ tokens, data: dataPayload, webpush: PUSH_WEBPUSH });
 
   if (resp.failureCount > 0) {
     logger.warn("tuitionReminder: FCM partial failure", {
@@ -196,8 +149,7 @@ async function sendReminderToRecipient(
   await applyMulticastDeliveryResults({
     db,
     recipientUid,
-    userLastSyncedAt,
-    buckets,
+    targets,
     responses: resp.responses,
     logContext: "sendTuitionReminder",
   });

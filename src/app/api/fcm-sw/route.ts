@@ -1,25 +1,12 @@
 import { NextResponse } from "next/server";
-import { firebaseWebConfig } from "@/lib/firebase/config";
 
 /**
- * FCM 백그라운드 수신용 서비스 워커 스크립트.
+ * 푸시를 받는 서비스 워커 스크립트 — Firebase SDK 없이 `push`를 직접 처리한다(3-F-1).
  * `next.config.ts`에서 `/firebase-messaging-sw.js`로 리라이트합니다.
- * Firebase JS 버전은 루트 package.json의 `firebase`와 맞출 것.
  */
 export async function GET() {
-  const swFirebaseVersion = "12.11.0";
-  const cfg = {
-    apiKey: firebaseWebConfig.apiKey,
-    authDomain: firebaseWebConfig.authDomain,
-    projectId: firebaseWebConfig.projectId,
-    storageBucket: firebaseWebConfig.storageBucket,
-    messagingSenderId: firebaseWebConfig.messagingSenderId,
-    appId: firebaseWebConfig.appId,
-  };
-  const body = `importScripts("https://www.gstatic.com/firebasejs/${swFirebaseVersion}/firebase-app-compat.js");
-importScripts("https://www.gstatic.com/firebasejs/${swFirebaseVersion}/firebase-messaging-compat.js");
-firebase.initializeApp(${JSON.stringify(cfg)});
-const messaging = firebase.messaging();
+  const body = `self.addEventListener("install", () => self.skipWaiting());
+self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
 
 const ATTN_BADGE_CACHE = "attn-app-badge-v1";
 
@@ -64,7 +51,8 @@ function attnApplyAppBadge(count) {
   }
 }
 
-async function attnResolveBadgeFromPushData(data) {
+/** \`visible\` = 보이는 창이 있는지(Promise) — 수를 싣지 않은 푸시는 앱을 보고 있으면 올리지 않음 */
+async function attnResolveBadgeFromPushData(data, visible) {
   const uid = typeof data.recipientUid === "string" ? data.recipientUid : "";
   let count = null;
   if (data.appBadgeCount !== undefined && data.appBadgeCount !== "") {
@@ -72,6 +60,7 @@ async function attnResolveBadgeFromPushData(data) {
     if (!Number.isNaN(parsed) && parsed >= 0) count = parsed;
   }
   if (count === null) {
+    if (await visible) return;
     const prev = uid ? await attnReadPersistedBadge(uid) : 0;
     const incRaw = data.badgeIncrement;
     const inc = parseInt(String(incRaw != null ? incRaw : "1"), 10);
@@ -80,7 +69,6 @@ async function attnResolveBadgeFromPushData(data) {
   }
   if (uid) await attnWritePersistedBadge(uid, count);
   attnApplyAppBadge(count);
-  return count;
 }
 
 self.addEventListener("message", (event) => {
@@ -96,20 +84,30 @@ self.addEventListener("message", (event) => {
   attnApplyAppBadge(n);
 });
 
-messaging.onBackgroundMessage((payload) => {
-  const data = payload.data || {};
-  const title = typeof data.title === "string" && data.title.length > 0 ? data.title : "attn.";
-  const bodyText = typeof data.body === "string" ? data.body : "";
-  const badgePromise = attnResolveBadgeFromPushData(data);
-  const options = {
-    body: bodyText,
+/* iOS는 푸시마다 알림을 띄워야 구독이 유지되므로, 내용을 못 읽어도 창 조회·배지를 기다리지 않고 띄운다 */
+self.addEventListener("push", (event) => {
+  let data = {};
+  try {
+    data = event.data.json().data || {};
+  } catch (e) {
+    // 모양이 달라도 알림은 띄움
+  }
+  const shown = self.registration.showNotification(data.title || "attn.", {
+    body: data.body || "새 알림이 있어요",
     icon: "/icon.png",
-    data: Object.fromEntries(
-      Object.entries(data).map(([k, v]) => [k, typeof v === "string" ? v : String(v ?? "")]),
-    ),
-  };
-  const notifPromise = self.registration.showNotification(title, options);
-  return Promise.all([badgePromise, notifPromise]);
+    data,
+  });
+  const windows = self.clients
+    .matchAll({ type: "window", includeUncontrolled: true })
+    .then((all) => all.filter((w) => w.visibilityState === "visible"))
+    .catch(() => []);
+  event.waitUntil(
+    Promise.all([
+      shown,
+      windows.then((visible) => visible.forEach((w) => w.postMessage({ type: "ATTN_PUSH", data }))),
+      attnResolveBadgeFromPushData(data, windows.then((visible) => visible.length > 0)),
+    ]),
+  );
 });
 
 self.addEventListener("notificationclick", (event) => {
@@ -146,7 +144,7 @@ self.addEventListener("notificationclick", (event) => {
     status: 200,
     headers: {
       "Content-Type": "application/javascript; charset=utf-8",
-      // SW 스크립트가 오래 캐시되면 설정·Firebase 버전 변경 후에도 구버전이 남을 수 있음
+      // SW 스크립트가 오래 캐시되면 고친 뒤에도 구버전이 남을 수 있음
       "Cache-Control": "no-store",
       "Service-Worker-Allowed": "/",
     },

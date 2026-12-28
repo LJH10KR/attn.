@@ -1,6 +1,6 @@
 import { signOut } from "firebase/auth";
 import { getFirebaseAuth } from "@/lib/firebase/client-app";
-import { tearDownParentWebPushForLogout } from "@/lib/firebase/web-push";
+import { resumeParentPush, stopParentPush } from "@/lib/firebase/web-push";
 import { clearAppIconBadge } from "@/lib/ios/app-badge";
 
 export type LogoutRole = "parent" | "teacher" | "owner" | "generic";
@@ -39,7 +39,7 @@ async function resolveBadgeUserIdsForLogout(
   return [...ids];
 }
 
-/** 알림 badge 정리 → (선택) 푸시 해제 → Firebase signOut */
+/** 알림 badge 정리 → 이 기기의 푸시 끊기(역할과 상관없이) → Firebase signOut */
 export async function performLogout(options: PerformLogoutOptions = {}): Promise<void> {
   const badgeIds = await resolveBadgeUserIdsForLogout(options.extraBadgeUserIds);
   for (const id of badgeIds) {
@@ -47,15 +47,17 @@ export async function performLogout(options: PerformLogoutOptions = {}): Promise
   }
   clearAppIconBadge();
 
-  if (options.role === "parent") {
-    await tearDownParentWebPushForLogout({ localOnly: options.localOnly });
-  }
-  if (options.beforeSignOut) {
-    await options.beforeSignOut();
-  }
+  await stopParentPush({ logout: true, localOnly: options.localOnly });
+  try {
+    if (options.beforeSignOut) {
+      await options.beforeSignOut();
+    }
 
-  const auth = getFirebaseAuth();
-  if (auth.currentUser) {
-    await signOut(auth);
+    const auth = getFirebaseAuth();
+    if (auth.currentUser) {
+      await signOut(auth);
+    }
+  } finally {
+    resumeParentPush();
   }
 }

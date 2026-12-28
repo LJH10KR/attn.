@@ -13,6 +13,7 @@ import {
   RECOVERY_RESET_STATUSES,
 } from "./lib/account-recovery";
 import { writeInfoBell } from "./lib/admin-inbox-info";
+import { removeAllPushSubscriptions } from "./push-subscription-delivery";
 import { assertFreshAppCheck, ONE_SHOT_APP_CHECK_OPTIONS } from "./lib/app-check";
 import { attnLoginIndexPath } from "./lib/attn-id";
 import { LOGIN_THROTTLE_RESET, loginThrottleFields } from "./lib/login-throttle";
@@ -287,6 +288,7 @@ export const resetPasswordWithPhone = onCall(ONE_SHOT_APP_CHECK_OPTIONS, async (
 
   // 다른 기기 로그인 모두 끊기(M1-3) — 실패하면 오류로 알림(비밀번호는 이미 바뀜)
   await admin.auth().revokeRefreshTokens(result.uid);
+  await removeAllPushSubscriptions(db, result.uid);
   await writeInfoBell(db, result.academyId, `pw-reset-${result.uid}`, {
     kind: "member_password_reset",
     entityType: result.role === "parent" ? "parent" : "teacher",
